@@ -114,8 +114,10 @@ CLI and existing sign-in; it does not include a subscription or extra usage.
 
 ## Download and install
 
+If you already have Notchlight 1.3.0, choose **Check for Updates…** in the notch menu. For a fresh install or an older version, follow the steps below.
+
 1. Open [Releases](https://github.com/Flexxkii/notchlight/releases).
-2. Download `Notchlight-1.3.0-macOS-arm64.zip`, then unzip it.
+2. Download `Notchlight-1.3.1-macOS-arm64.zip`, then unzip it.
 3. Move `Notchlight.app` to Applications and open it.
 4. Adjust the border, or enable **Connect to Codex** if Codex is installed and
    signed in on your Mac.
@@ -127,8 +129,8 @@ Settings → Privacy & Security → Open Anyway**, following
 [Apple's instructions](https://support.apple.com/en-us/102445). Managed Macs
 may not permit an override. You do not need to disable Gatekeeper globally.
 
-`SHA256SUMS.txt` accompanies the release. To verify the downloaded archive, place
-both files in the same folder and run `shasum -a 256 -c SHA256SUMS.txt` there.
+To verify the download, place the ZIP, `appcast.xml`, and `SHA256SUMS.txt` in the
+same folder, then run `shasum -a 256 -c SHA256SUMS.txt`.
 
 The repository and its releases are public.
 
@@ -138,12 +140,12 @@ The repository and its releases are public.
 | --- | --- |
 | Operating system | macOS 14 or later |
 | Visible notch border | A supported notched MacBook display |
-| Published 1.3.0 build | Apple Silicon (`arm64`) |
+| Published 1.3.1 build | Apple Silicon (`arm64`) |
 | Optional Codex features | Installed Codex CLI/desktop app and an existing compatible sign-in |
 | Building from source | Full Xcode 26+ with Swift 6.2+ and Icon Composer asset compilation |
 
 The minimum deployment target is macOS 14, but this release was built and checked
-on macOS 27.2 with Xcode 27. Runtime behavior on macOS 14 and 26 has not been
+on macOS 27.2.1 with Xcode 27.2. Runtime behavior on macOS 14 and 26 has not been
 verified. Intel builds are not included or tested.
 
 Account usage refreshes about once per minute while working or recovering from
@@ -224,7 +226,7 @@ before touching the existing app because it cannot authorize widget shared-conta
 access. No signing certificate, team ID, credentials, or profile is committed.
 Launching the packaged app once is required before its widgets can appear in
 the macOS gallery. Open **Edit Widgets**, search for **Notchlight Usage**, and
-choose a small or medium widget. The 1.3.0 download includes the signed host and extension.
+choose a small or medium widget. The download includes the signed host and extension.
 
 ## Screenshots
 

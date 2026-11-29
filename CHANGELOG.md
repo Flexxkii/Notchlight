@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.3.1](https://github.com/Flexxkii/Notchlight/releases/tag/v1.3.1) — 2026-11-30
+
+- Preserve folders during signal cleanup and keep newer signals when an older one is dismissed.
+- Detect Codex activity promptly during catalog refreshes and skip repeated checks of missing session files.
+- Keep complete usage replies when the helper exits and distinguish failure causes in local diagnostics.
+- Clarify paused, unavailable, and last-known readings in the preview and its accessibility value.
+
+[Release notes](docs/releases/1.3.1.md)
+
 ## [1.3.0](https://github.com/Flexxkii/notchlight/releases/tag/v1.3.0) — 2026-11-07
 
 - Show explicit Codex approval/input requests through optional local hooks.
