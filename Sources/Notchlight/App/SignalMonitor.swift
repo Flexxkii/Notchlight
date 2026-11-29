@@ -53,6 +53,7 @@ final class SignalMonitor {
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         wakeObserver = nil
         signals = []
+        error = nil
         onChange?()
     }
 
@@ -83,9 +84,12 @@ final class SignalMonitor {
     func dismiss(_ signal: StatusSignal) {
         let store = store
         Task { [weak self] in
-            let result = await Task.detached(priority: .utility) { Result { try store.clear(source: signal.source) } }.value
-            if case .failure(let error) = result { self?.error = error.localizedDescription }
-            self?.refresh()
+            let result = await Task.detached(priority: .utility) { Result { try store.dismiss(signal) } }.value
+            guard let self, watcher != nil else { return }
+            switch result {
+            case .success: refresh()
+            case .failure(let error): self.error = error.localizedDescription
+            }
         }
     }
 

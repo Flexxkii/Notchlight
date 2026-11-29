@@ -4,6 +4,7 @@ import Darwin
 
 struct ActivityWatchTargets: Sendable {
     var sessions: Set<String> = []
+    var sessionDirectories: Set<String> = []
     var catalogs: Set<String> = []
 }
 
@@ -119,10 +120,8 @@ final class ActivityFileWatcher: ActivityWatching {
     func updateTargets(_ targets: ActivityWatchTargets) -> ActivityWatchUpdate {
         guard stream != nil else { return ActivityWatchUpdate(failed: true) }
         var desired = directoryTargets
-        for path in targets.sessions {
-            desired[path] = .session
-            desired[URL(fileURLWithPath: path, isDirectory: false).deletingLastPathComponent().path] = .sessionDirectory
-        }
+        for path in targets.sessions { desired[path] = .session }
+        for path in targets.sessionDirectories { desired[path] = .sessionDirectory }
         for path in targets.catalogs { desired[path] = .catalog }
         for path in Set(fileWatches.keys).subtracting(desired.keys) {
             fileWatches.removeValue(forKey: path)?.source.cancel()
@@ -156,7 +155,8 @@ final class ActivityFileWatcher: ActivityWatching {
             // and descriptor registration. Subsequent passes leave them alone.
             switch kind {
             case .session: result.changes.paths.insert(path)
-            case .catalog, .directory, .sessionDirectory: result.changes.catalog = true
+            case .sessionDirectory: result.changes.reconcile = true
+            case .catalog, .directory: result.changes.catalog = true
             case .ancestor: break
             }
         }

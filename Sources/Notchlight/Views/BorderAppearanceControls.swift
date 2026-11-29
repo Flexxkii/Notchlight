@@ -36,7 +36,7 @@ struct BorderAppearanceControls: View {
                     .font(.subheadline)
                     .accessibilityIdentifier("inactivityTimeoutPicker")
                     Text(model.codexLinked
-                         ? "The timeout starts when work stops. Click the notch any time to open settings."
+                         ? "The timeout starts when work stops. Click the notch to open its menu, even when the border is hidden."
                          : "Connect to Codex to show the border in this mode.")
                         .font(.caption)
                         .foregroundStyle(.secondary)

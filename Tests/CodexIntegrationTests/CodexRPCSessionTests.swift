@@ -13,6 +13,11 @@ struct CodexRPCSessionTests {
         recorder.flush()
         #expect(result.windows.count == 1)
         #expect(result.windows[0].usedPercent == 12.5)
+        let initialize = try JSONSerialization.jsonObject(with: Data(contentsOf: helper.url.appendingPathExtension("initialize"))) as? [String: Any]
+        let params = try #require(initialize?["params"] as? [String: Any])
+        let clientInfo = try #require(params["clientInfo"] as? [String: String])
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"
+        #expect(clientInfo["version"] == version)
         let log = try diagnosticText(in: recorder.status.directory)
         #expect(log.contains("rpcInitialize"))
         #expect(log.contains("rpcBytesReceived"))
@@ -34,6 +39,29 @@ struct CodexRPCSessionTests {
         }
         recorder.shutdown()
         try? FileManager.default.removeItem(at: recorder.status.directory)
+    }
+
+    @Test("a helper can exit immediately after its final complete reply")
+    func finalReplyBeforeExit() throws {
+        let helper = try FakeCodexHelper(mode: .exitAfterResponse)
+        defer { helper.remove() }
+        let result = try CodexRPCSession(cancellation: CodexCancellationToken(), executable: helper.url).readSnapshot()
+        #expect(result.windows.first?.usedPercent == 12.5)
+    }
+
+    @Test("JSON-RPC errors are distinguishable without recording the helper message")
+    func serverErrorDiagnostics() throws {
+        let helper = try FakeCodexHelper(mode: .accountError)
+        defer { helper.remove() }
+        let recorder = try makeRecorder()
+        defer { recorder.shutdown(); try? FileManager.default.removeItem(at: recorder.status.directory) }
+        #expect(throws: CodexUsageError.protocolFailure) {
+            try CodexRPCSession(cancellation: CodexCancellationToken(), diagnostics: recorder, executable: helper.url).readSnapshot()
+        }
+        recorder.flush()
+        let log = try diagnosticText(in: recorder.status.directory)
+        #expect(log.contains("protocol_server_error"))
+        #expect(!log.contains(FakeCodexHelper.sentinel))
     }
 
     @Test("slow earlier requests do not consume the rate-limit request budget")
@@ -146,15 +174,31 @@ struct CodexRPCSessionTests {
 
 private struct FakeCodexHelper {
     static let sentinel = "SENTINEL_PRIVATE_PAYLOAD"
-    enum Mode { case success, malformed, timeout, slowAccount, retryLimits }
+    enum Mode { case success, exitAfterResponse, accountError, malformed, timeout, slowAccount, retryLimits }
     let url: URL
 
     init(mode: Mode) throws {
         url = FileManager.default.temporaryDirectory.appendingPathComponent("notchlight-fake-codex-\(UUID().uuidString)")
         let body: String
         switch mode {
-        case .success:
-            body = "#!/bin/sh\nwhile IFS= read line; do\ncase \"$line\" in\n*'\"method\":\"initialize\"'*) echo '{\"id\":1,\"result\":{},\"payload\":\"SENTINEL_PRIVATE_PAYLOAD\"}' ;;\n*'\"method\":\"account/read\"'*) echo '{\"id\":2,\"result\":{\"account\":{\"type\":\"chatgpt\"}}}' ;;\n*'\"method\":\"account/rateLimits/read\"'*) echo '{\"id\":3,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":12.5,\"windowDurationMins\":300}}}}' ;;\nesac\ndone\n"
+        case .success, .exitAfterResponse, .accountError:
+            let account = mode == .accountError
+                ? #"{"id":2,"error":{"code":-1,"message":"SENTINEL_PRIVATE_PAYLOAD"}}"#
+                : #"{"id":2,"result":{"account":{"type":"chatgpt"}}}"#
+            body = """
+            #!/bin/sh
+            while IFS= read line; do
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '%s' "$line" > "$0.initialize"
+                        echo '{"id":1,"result":{},"payload":"SENTINEL_PRIVATE_PAYLOAD"}' ;;
+                    *'"method":"account/read"'*) echo '\(account)' ;;
+                    *'"method":"account/rateLimits/read"'*)
+                        echo '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":12.5,"windowDurationMins":300}}}}'
+                        \(mode == .exitAfterResponse ? "exit 0" : ":") ;;
+                esac
+            done
+            """
         case .malformed:
             body = "#!/bin/sh\necho 'not-json'\n"
         case .timeout:
@@ -168,5 +212,8 @@ private struct FakeCodexHelper {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
     }
 
-    func remove() { try? FileManager.default.removeItem(at: url) }
+    func remove() {
+        try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: url.appendingPathExtension("initialize"))
+    }
 }

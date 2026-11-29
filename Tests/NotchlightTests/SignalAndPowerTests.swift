@@ -67,6 +67,17 @@ import CodexIntegration
         #expect(restored.glow)
     }
 
+    @Test func stoppingAfterMailboxFailureClearsRetryState() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("failed-signals-\(UUID())")
+        try Data().write(to: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let monitor = SignalMonitor(store: SignalStore(directory: directory))
+        monitor.start()
+        #expect(monitor.error != nil)
+        monitor.stop()
+        #expect(monitor.error == nil)
+    }
+
     @Test func monitorWatchesAtomicWritesAndExpiresWithoutPolling() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("signal-watch-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }

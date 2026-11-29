@@ -91,7 +91,15 @@ final class Harness: NSObject, NSApplicationDelegate {
             Task { await measureEffects() }
         }
         if CommandLine.arguments.contains("--capture-features") {
-            Task { await captureFeatures() }
+            Task {
+                do { try await captureFeatures() }
+                catch {
+                    FileHandle.standardError.write(Data("Screenshot capture failed: \(error.localizedDescription)\n".utf8))
+                    cleanUp()
+                    exit(EXIT_FAILURE)
+                }
+                NSApp.terminate(nil)
+            }
         }
     }
     func setWorking(_ working: Bool) {
@@ -136,7 +144,12 @@ final class Harness: NSObject, NSApplicationDelegate {
         legal.makeKeyAndOrderFront(nil)
     }
     @objc func quit() { NSApp.terminate(nil) }
-    func applicationWillTerminate(_ notification: Notification) { model.stopServices(); defaults.removePersistentDomain(forName: suite) }
+    func applicationWillTerminate(_ notification: Notification) { cleanUp() }
+
+    private func cleanUp() {
+        model.stopServices()
+        defaults.removePersistentDomain(forName: suite)
+    }
 
     func measure() async {
         for phase in ["busy-visible", "busy-minimized", "busy-closed", "busy-reopened", "busy-ordered-out", "idle-visible"] {
@@ -184,7 +197,7 @@ final class Harness: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
-    func captureFeatures() async {
+    func captureFeatures() async throws {
         model.customSignalsEnabled = true
         model.batteryAwareEffects = true
         model.power.record(onBattery: true, lowPowerMode: false)
@@ -192,17 +205,18 @@ final class Harness: NSObject, NSApplicationDelegate {
         let view = NSHostingView(rootView: FeatureReviewView(model: model, state: state))
         window.contentView = view
         let output = URL(fileURLWithPath: "build/feature-research", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         for dark in [true, false] {
             state.dark = dark
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.setContentSize(NSSize(width: 500, height: 900))
             try? await Task.sleep(for: .milliseconds(500))
             view.layoutSubtreeIfNeeded()
-            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { fatalError("No bitmap") }
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CocoaError(.coderInvalidValue) }
             view.cacheDisplay(in: view.bounds, to: bitmap)
-            try! bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("status-signals-\(dark ? "dark" : "light").png"))
+            guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.coderInvalidValue) }
+            try png.write(to: output.appendingPathComponent("status-signals-\(dark ? "dark" : "light").png"), options: .atomic)
         }
-        NSApp.terminate(nil)
     }
 }
 

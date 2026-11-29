@@ -411,9 +411,9 @@ public final class BorderOverlayController {
         if detectedNotchCount == 0 {
             targetDescription = "No physical display notch detected"
         } else if !isEnabled {
-            targetDescription = "Border hidden · click the notch for settings"
+            targetDescription = "Border hidden · click the notch to open its menu"
         } else {
-            targetDescription = "Hover for usage · click the notch for settings"
+            targetDescription = "Hover for details · click the notch to open its menu"
         }
         updateDiagnosticContext()
     }
