@@ -99,6 +99,31 @@ struct StatusSignalsTests {
         #expect(try Data(contentsOf: config) == invalid)
     }
 
+    @Test func staleDismissalPreservesReplacementForSameSource() throws {
+        let store = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        let original = try StatusSignal(source: "build", state: .working, message: "Working")
+        let replacement = try StatusSignal(source: "build", state: .failure, message: "Failed")
+        try store.write(original)
+        try store.write(replacement)
+        try store.dismiss(original)
+        #expect(try store.snapshot() == [replacement])
+        try store.dismiss(replacement)
+        #expect(try store.snapshot().isEmpty)
+    }
+
+    @Test func cleanupPreservesUnrelatedDirectoryContents() throws {
+        let store = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        try store.prepare()
+        let directory = store.directory.appendingPathComponent("archive.json", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let saved = directory.appendingPathComponent("notes.txt")
+        try Data("saved".utf8).write(to: saved)
+        try store.write(StatusSignal(source: "test", state: .success, message: "Finished"))
+        #expect(try Data(contentsOf: saved) == Data("saved".utf8))
+    }
+
     private func temporaryStore() -> SignalStore {
         SignalStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("notchlight-signals-\(UUID().uuidString)"))
     }

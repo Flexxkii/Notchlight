@@ -59,7 +59,8 @@ final class CodexRPCSession: @unchecked Sendable {
                 "pid": .int(Int64(pid)), "startIdentity": startIdentity.map { .int(Int64(clamping: $0)) } ?? .string("unknown")
             ])
         }
-        _ = try request(["method": "initialize", "params": ["clientInfo": ["name": "notchlight", "title": "Notchlight", "version": "1.2.3"], "capabilities": ["experimentalApi": false]]], operation: .rpcInitialize, process: process, input: input, collector: collector, launchID: launchID, pid: pid, expectedStartIdentity: startIdentity)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"
+        _ = try request(["method": "initialize", "params": ["clientInfo": ["name": "notchlight", "title": "Notchlight", "version": version], "capabilities": ["experimentalApi": false]]], operation: .rpcInitialize, process: process, input: input, collector: collector, launchID: launchID, pid: pid, expectedStartIdentity: startIdentity)
         try send(["method": "initialized", "params": [:]], input: input)
         let account = try request(["method": "account/read", "params": ["refreshToken": false]], operation: .rpcAccount, process: process, input: input, collector: collector, launchID: launchID, pid: pid, expectedStartIdentity: startIdentity)
         guard let accountInfo = account["account"] as? [String: Any] else { throw CodexUsageError.signInRequired }
@@ -78,7 +79,7 @@ final class CodexRPCSession: @unchecked Sendable {
     }
 
     private func request(_ record: [String: Any], operation: DiagnosticOperation, process: Process, input: Pipe, collector: CodexRPCLineCollector, launchID: String, pid: Int32, expectedStartIdentity: UInt64?) throws -> [String: Any] {
-        let deadline = ContinuousClock.now + .seconds(timeoutOverride ?? Self.timeout)
+        let deadline = DispatchTime.now() + (timeoutOverride ?? Self.timeout)
         let interval = diagnostics.beginInterval(operation)
         let initialBytes = collector.receivedBytes
         var outcome: DiagnosticOutcome = .failed
@@ -89,22 +90,25 @@ final class CodexRPCSession: @unchecked Sendable {
             let id = collector.nextID()
             var request = record; request["id"] = id
             try send(request, input: input)
-            while ContinuousClock.now < deadline {
+            while DispatchTime.now() < deadline {
                 if cancellation.isCancelled { throw CodexUsageError.cancelled }
-                if !process.isRunning { throw CodexUsageError.protocolFailure }
-                if collector.failed { throw CodexUsageError.protocolFailure }
+                if let response = try collector.take(id: id) {
+                    guard response["error"] == nil else { throw RPCProtocolFailure.serverError }
+                    guard let result = response["result"] as? [String: Any] else { throw RPCProtocolFailure.invalidResult }
+                    outcome = .success
+                    return result
+                }
                 if Date().timeIntervalSince(lastHelperSample) >= 0.25 {
                     _ = sampleHelper(process: process, launchID: launchID, pid: pid, phase: "poll", expectedStartIdentity: expectedStartIdentity)
                     lastHelperSample = Date()
                 }
-                if let response = collector.take(id: id) {
-                    guard let result = response["result"] as? [String: Any], response["error"] == nil else { throw CodexUsageError.protocolFailure }
-                    outcome = .success
-                    return result
-                }
-                Thread.sleep(forTimeInterval: 0.02)
+                collector.waitForChange(until: min(deadline, .now() + .milliseconds(250)))
             }
             throw CodexUsageError.timedOut
+        } catch let reason as RPCProtocolFailure {
+            diagnostics.record(.failure, fields: ["operation": .string(operation.rawValue),
+                "category": .string(reason.rawValue)])
+            throw CodexUsageError.protocolFailure
         } catch let error as CodexUsageError {
             switch error {
             case .cancelled: outcome = .cancelled

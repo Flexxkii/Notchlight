@@ -82,8 +82,10 @@ starts. Disabling custom signals hides them; it does not modify your scripts.
 Signals are local, same-user files in
 `~/Library/Application Support/Notchlight/Signals/`, protected by directory and
 file permissions. There is no network listener or URL-triggered command runner.
-Expired/invalid files are removed on the next signal write. `clear` and the
-Dismiss buttons remove a source immediately. You can remove the whole Signals
+Expired or invalid signal files are removed on the next write. Dismiss removes
+the signal you saw. If its source has already posted an update, the update stays
+visible. The `clear` command removes the current signal for that source.
+You can remove the whole Signals
 folder after quitting to erase all stored signals.
 
 ## Battery-aware effects

@@ -34,6 +34,51 @@ struct ActivityObservationTests {
         #expect(await f.desktop.calls == 1)
     }
 
+    @Test("an unchanged catalog skips missing sessions until a file arrives")
+    func missingCatalogEntries() async throws {
+        let f = try Fixture()
+        defer { f.close() }
+        try f.sql("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<200) INSERT INTO threads SELECT i||'.jsonl',0,i FROM n")
+        try await f.start()
+        #expect(try f.reads().last?["metadataChecks"] as? Int == 201)
+        f.watcher.emit(ActivityFileChanges(catalog: true))
+        try await wait { (try? f.reads().count) == 2 }
+        #expect(try f.reads().last?["metadataChecks"] as? Int == 0)
+        try Fixture.event("task_started").write(to: f.file(99))
+        f.emit(index: 99)
+        try await wait { f.values.last?.activeTaskCount == 1 }
+        #expect(try f.reads().last?["metadataChecks"] as? Int == 1)
+    }
+
+    @Test("a session write preempts an already deferred catalog check")
+    func deferredCatalogAllowsSessionEvents() async throws {
+        var timing = Fixture.timing
+        timing.catalog = 10
+        let f = try Fixture(timing: timing)
+        defer { f.close() }
+        try await f.start()
+        f.watcher.emit(ActivityFileChanges(catalog: true))
+        try await Task.sleep(for: .milliseconds(100))
+        try f.append("task_started"); f.emit()
+        try await wait { f.values.last?.activeTaskCount == 1 }
+        #expect(try f.reads(operation: "databaseQuery").count == 1)
+    }
+
+    @Test("uncatalogued writes share the catalog refresh deadline")
+    func unknownWritesRespectCatalogThrottle() async throws {
+        var timing = Fixture.timing
+        timing.catalog = 10
+        let f = try Fixture(timing: timing)
+        defer { f.close() }
+        try await f.start()
+        for index in 1...3 {
+            let count = try f.reads().count
+            f.emit(index: index)
+            try await wait { ((try? f.reads().count) ?? 0) > count }
+        }
+        #expect(try f.reads(operation: "databaseQuery").count == 1)
+    }
+
     @Test("partial records, concurrent tasks, and completion keep exact counts")
     func lifecycle() async throws {
         let f = try Fixture(count: 2)
@@ -275,6 +320,22 @@ struct ActivityObservationTests {
         #expect(try f.reads().last?["outcome"] as? String == "unavailable")
     }
 
+    @Test("a missing WAL from a different catalog cannot reuse previous active sessions")
+    func differentCatalogWhileWALMissing() async throws {
+        let f = try Fixture()
+        defer { f.close() }
+        try f.append("task_started")
+        try await f.start()
+        #expect(f.values.last?.activeTaskCount == 1)
+        try f.sql("PRAGMA journal_mode=WAL", databaseName: "state_2.sqlite")
+        f.watcher.emit(ActivityFileChanges(catalog: true))
+        try await wait { f.values.last?.isAvailable == false }
+        let readCount = try f.reads().count
+        f.emit()
+        try await wait { ((try? f.reads().count) ?? 0) > readCount }
+        #expect(f.values.last?.isWorking == false)
+    }
+
     @Test("a usable cached catalog avoids WAL retries while session events remain prompt")
     func cachedWALDoesNotRetry() async throws {
         var timing = Fixture.timing
@@ -432,6 +493,7 @@ struct ActivityObservationTests {
     @Test("catalog retries back off and are cancelled on sleep and stop")
     func catalogRetryLifetime() async throws {
         var timing = Fixture.timing
+        timing.catalog = 10
         timing.catalogRetry = 0.04
         timing.catalogRetryMaximum = 0.16
         let f = try Fixture(timing: timing)
@@ -698,9 +760,9 @@ private final class Fixture {
         try handle.seekToEnd(); try handle.write(contentsOf: data)
     }
     func emit(index: Int = 0) { watcher.emit(ActivityFileChanges(paths: [file(index).path])) }
-    func sql(_ sql: String) throws {
+    func sql(_ sql: String, databaseName: String = "state_1.sqlite") throws {
         var db: OpaquePointer?
-        guard sqlite3_open(root.appendingPathComponent("state_1.sqlite").path, &db) == SQLITE_OK else { throw FixtureError.database }
+        guard sqlite3_open(root.appendingPathComponent(databaseName).path, &db) == SQLITE_OK else { throw FixtureError.database }
         defer { sqlite3_close(db) }
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw FixtureError.database }
     }

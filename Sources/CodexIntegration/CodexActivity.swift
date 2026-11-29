@@ -29,7 +29,8 @@ public actor CodexActivityReader {
     nonisolated let codexHome: URL
     private let sessionRoot: URL
     private var filesByPath: [String: ActivityFileState] = [:]
-    private var rolloutPaths: [URL] = []
+    private var rolloutPaths: Set<String> = []
+    private var sessionDirectories: Set<String> = []
     private var desktopLaunchDate: Date?
     private var sourceAvailable = false
     private var catalogAvailable = false
@@ -106,24 +107,17 @@ public actor CodexActivityReader {
         if Task.isCancelled { outcome = .cancelled; return ActivityRefresh(snapshot: unavailable(at: now)) }
         guard let launchDate else {
             desktopLaunchDate = nil
-            filesByPath.removeAll()
-            rolloutPaths.removeAll()
+            clearCatalog()
             sourceAvailable = true
-            catalogAvailable = false
-            unreadablePaths.removeAll()
-            catalogWatchPaths.removeAll()
             return ActivityRefresh(snapshot: idle(at: now), watchTargets: .init())
         }
         let restarted = launchDate != desktopLaunchDate
         if restarted {
             desktopLaunchDate = launchDate
-            filesByPath.removeAll()
-            unreadablePaths.removeAll()
-            rolloutPaths.removeAll()
-            catalogAvailable = false
+            clearCatalog()
         }
-        var selected = paths ?? Set(rolloutPaths.map(\.path))
-        let unknownPath = paths?.contains { path in !rolloutPaths.contains { $0.path == path } } == true
+        var selected = paths ?? []
+        let unknownPath = !selected.isSubset(of: rolloutPaths)
         let needsCatalog = refreshCatalog || restarted
         if needsCatalog {
             let recoveringCatalog = !catalogAvailable
@@ -132,28 +126,34 @@ public actor CodexActivityReader {
             let dbURL = latestStateDatabase()
             diagnostics.endInterval(discovery, outcome: dbURL == nil ? .unavailable : .success)
             if let dbURL, let catalog = queryRolloutPaths(from: dbURL) {
-                rolloutPaths = catalog
+                let allowed = Set(catalog.map(\.path))
+                // Revisit new and previously unreadable entries. Absent files
+                // are discovered by session/directory events or the safety scan.
+                selected.formUnion(recoveringCatalog ? allowed : allowed.subtracting(rolloutPaths))
+                rolloutPaths = allowed
+                sessionDirectories = Set(catalog.map { $0.deletingLastPathComponent().path })
                 catalogWatchPaths = [dbURL.path, dbURL.path + "-wal"]
                 catalogAvailable = true
-                let allowed = Set(catalog.map(\.path))
                 filesByPath = filesByPath.filter { allowed.contains($0.key) }
                 unreadablePaths.formIntersection(allowed)
-                selected.formUnion(recoveringCatalog ? allowed : allowed.subtracting(filesByPath.keys))
+                selected.formUnion(unreadablePaths)
             } else {
                 catalogAvailable = false
                 // A writer can briefly remove its WAL during a checkpoint. Keep
                 // reading known session files during that gap; restart, schema
                 // failures and a missing initial catalog still fail closed.
-                guard catalogWaitingForWAL, !rolloutPaths.isEmpty else {
+                guard catalogWaitingForWAL, let dbURL, catalogWatchPaths.contains(dbURL.path) else {
+                    clearCatalog()
                     outcome = .unavailable
                     sourceAvailable = false
-                    return ActivityRefresh(snapshot: unavailable(at: now), catalogUnavailable: true)
+                    let catalogs: Set<String> = dbURL.map { [$0.path, $0.path + "-wal"] } ?? []
+                    return ActivityRefresh(snapshot: unavailable(at: now), catalogUnavailable: true,
+                        watchTargets: ActivityWatchTargets(catalogs: catalogs))
                 }
             }
         }
-        if paths == nil || restarted { selected = Set(rolloutPaths.map(\.path)) }
-        let allowed = Set(rolloutPaths.map(\.path))
-        for path in selected.intersection(allowed) {
+        if paths == nil || restarted { selected = rolloutPaths }
+        for path in selected.intersection(rolloutPaths) {
             unreadablePaths.remove(path)
             if Task.isCancelled { outcome = .cancelled; return ActivityRefresh(snapshot: unavailable(at: now)) }
             sampledMetadataChecks += 1
@@ -183,15 +183,26 @@ public actor CodexActivityReader {
                 unreadablePaths.insert(path)
             }
         }
-        sourceAvailable = catalogAvailable || (catalogWaitingForWAL && !rolloutPaths.isEmpty)
+        sourceAvailable = catalogAvailable || catalogWaitingForWAL
         if !sourceAvailable { outcome = .unavailable }
         let result = reclassify(now: now)
         outcome = result.snapshot.isAvailable ? .success : .unavailable
         return ActivityRefresh(snapshot: result.snapshot, nextExpiry: result.nextExpiry,
             catalogNeeded: unknownPath && !needsCatalog,
             catalogUnavailable: !catalogAvailable,
-            usingCachedCatalog: !catalogAvailable && catalogWaitingForWAL && !rolloutPaths.isEmpty,
-            watchTargets: ActivityWatchTargets(sessions: allowed, catalogs: catalogWatchPaths))
+            usingCachedCatalog: !catalogAvailable && catalogWaitingForWAL,
+            watchTargets: ActivityWatchTargets(sessions: Set(filesByPath.keys).union(unreadablePaths),
+                sessionDirectories: sessionDirectories, catalogs: catalogWatchPaths))
+    }
+
+    private func clearCatalog() {
+        rolloutPaths.removeAll()
+        sessionDirectories.removeAll()
+        filesByPath.removeAll()
+        unreadablePaths.removeAll()
+        catalogWatchPaths.removeAll()
+        catalogAvailable = false
+        catalogWaitingForWAL = false
     }
 
     func reclassify(now: Date = Date()) -> ActivityRefresh {

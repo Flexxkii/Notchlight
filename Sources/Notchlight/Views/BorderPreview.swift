@@ -10,21 +10,22 @@ struct BorderPreview: View {
     private var previewTitle: String {
         if let signal = model.activeSignal { return signal.message }
         if model.codexLinked {
-            guard let usage = model.selectedUsage else { return "Waiting for Codex usage" }
+            guard let usage = model.selectedUsage else {
+                return model.codex.isRefreshing ? "Reading Codex usage…" : "Usage unavailable"
+            }
             return "\(model.codexUsageDisplay.formattedPercentage(for: usage)) \(usage.title.lowercased()) \(model.codexUsageDisplay.description)"
         }
         return "Meet your Mac’s new outline."
     }
 
     private var previewSubtitle: String {
+        if !model.isEnabled { return "BORDER PAUSED" }
         if let signal = model.activeSignal { return signal.state.title.uppercased() }
+        if !model.effectiveIsEnabled { return "WAITING FOR CODEX ACTIVITY" }
         if model.effectsReduced { return "BATTERY-AWARE EFFECTS · STATIC BORDER" }
-        if model.isEnabled && model.showOnlyWhileWorking && !model.effectiveIsEnabled {
-            return "WAITING FOR CODEX ACTIVITY"
-        }
         if model.codexLinked {
-            if model.codex.usageError != nil { return "LAST KNOWN USAGE" }
-            if model.codex.isWorking { return "CODEX IS WORKING · GLOW ON" }
+            if model.codex.usageError != nil && model.selectedUsage != nil { return "LAST KNOWN USAGE" }
+            if model.codex.isWorking { return "CODEX IS WORKING" }
             return "CODEX USAGE"
         }
         return "APPEARANCE PREVIEW"
@@ -34,6 +35,11 @@ struct BorderPreview: View {
         isWindowVisible && model.effectivePulse && model.effectiveGlow && model.effectiveIsEnabled
             && model.effectiveEndPercentage > model.effectiveStartPercentage
             && !reduceMotion
+    }
+
+    private var accessibilityStatus: String {
+        if let signal = model.activeSignal { return "\(signal.state.title), \(signal.message)" }
+        return model.codexLinked ? previewTitle : ""
     }
 
     var body: some View {
@@ -89,7 +95,8 @@ struct BorderPreview: View {
                 .strokeBorder(.white.opacity(contrast == .increased ? 0.6 : 0.10), lineWidth: 1)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Appearance preview: camera notch, from \(model.effectiveStartPercentage.formatted()) to \(model.effectiveEndPercentage.formatted()) percent, \(model.lineWidth.formatted()) point border\(model.effectiveIsEnabled ? "" : ", hidden")\(model.codexLinked ? ", " + previewTitle : "")")
+        .accessibilityLabel("Appearance preview: camera notch, from \(model.effectiveStartPercentage.formatted()) to \(model.effectiveEndPercentage.formatted()) percent, \(model.lineWidth.formatted()) point border\(model.effectiveIsEnabled ? "" : ", hidden")")
+        .accessibilityValue(accessibilityStatus)
         .onAppear {
             model.diagnostics.updateContext(["preview_present": .bool(true), "preview_pulse_active": .bool(shouldPulse)])
         }

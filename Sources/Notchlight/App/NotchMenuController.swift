@@ -1,4 +1,5 @@
 import AppKit
+import StatusSignals
 
 @MainActor
 final class NotchMenuController: NSObject {
@@ -21,7 +22,7 @@ final class NotchMenuController: NSObject {
             for signal in model.visibleSignals.prefix(8) {
                 let item = NSMenuItem(title: "Dismiss: \(signal.message)", action: #selector(dismissSignal(_:)), keyEquivalent: "")
                 item.target = self
-                item.representedObject = signal.source
+                item.representedObject = signal
                 menu.addItem(item)
             }
         }
@@ -79,8 +80,8 @@ final class NotchMenuController: NSObject {
     @objc private func checkForUpdates(_ sender: NSMenuItem) { model?.updates.checkForUpdates() }
 
     @objc private func dismissSignal(_ sender: NSMenuItem) {
-        guard let source = sender.representedObject as? String,
-              let model, let signal = model.visibleSignals.first(where: { $0.source == source }) else { return }
+        guard let signal = sender.representedObject as? StatusSignal,
+              let model, model.visibleSignals.contains(signal) else { return }
         model.signals.dismiss(signal)
     }
 }

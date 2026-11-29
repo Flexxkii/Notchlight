@@ -43,6 +43,7 @@ public final class CodexActivityObservation {
     private var environmentTask: Task<Void, Never>?
     private var readTask: Task<Void, Never>?
     private var batchTask: Task<Void, Never>?
+    private var batchDeadline: ContinuousClock.Instant?
     private var expiryTask: Task<Void, Never>?
     private var maintenanceTask: Task<Void, Never>?
     private var catalogRetryTask: Task<Void, Never>?
@@ -113,6 +114,7 @@ public final class CodexActivityObservation {
         environmentTask?.cancel(); environmentTask = nil
         readTask?.cancel(); readTask = nil
         batchTask?.cancel(); batchTask = nil
+        batchDeadline = nil
         expiryTask?.cancel(); expiryTask = nil
         maintenanceTask?.cancel(); maintenanceTask = nil
         catalogRetryTask?.cancel(); catalogRetryTask = nil
@@ -211,13 +213,19 @@ public final class CodexActivityObservation {
     }
 
     private func scheduleBatch(after delay: TimeInterval? = nil) {
-        guard ready, !sleeping, continuation != nil, readTask == nil, batchTask == nil, !pending.isEmpty else { return }
+        guard ready, !sleeping, continuation != nil, readTask == nil, !pending.isEmpty else { return }
         let current = generation, revision = environmentRevision
-        let delay = delay ?? timing.batch
+        let catalogDelay = pending.catalog && pending.paths.isEmpty && !pending.reconcile
+            ? timing.catalog - Date().timeIntervalSince(lastCatalog) : 0
+        let deadline = ContinuousClock.now + .seconds(max(0, delay ?? max(timing.batch, catalogDelay)))
+        if let batchDeadline, batchDeadline <= deadline { return }
+        batchTask?.cancel()
+        batchDeadline = deadline
         batchTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(max(0, delay))) } catch { return }
-            guard let self, self.generation == current, self.environmentRevision == revision else { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled, let self, self.generation == current, self.environmentRevision == revision else { return }
             self.batchTask = nil
+            self.batchDeadline = nil
             self.processPending(reason: "event")
         }
     }
@@ -225,6 +233,7 @@ public final class CodexActivityObservation {
     private func processPending(reason: String) {
         guard ready, !sleeping, continuation != nil, readTask == nil, !pending.isEmpty else { return }
         batchTask?.cancel(); batchTask = nil
+        batchDeadline = nil
         var changes = pending
         pending = ActivityFileChanges()
         let untilCatalog = timing.catalog - Date().timeIntervalSince(lastCatalog)
@@ -267,7 +276,6 @@ public final class CodexActivityObservation {
             }
             if result.catalogNeeded {
                 self.pending.catalog = true
-                self.lastCatalog = .distantPast
             }
             // A checkpoint can remove the WAL while cached sessions remain
             // usable. Prefer native catalog events, with safety reconciliation
@@ -276,8 +284,7 @@ public final class CodexActivityObservation {
             self.updateCatalogRecovery(unavailable: result.catalogUnavailable
                 && (!result.usingCachedCatalog || !self.watching))
             self.publish(result)
-            self.scheduleBatch(after: self.pending.catalog && self.pending.paths.isEmpty
-                ? max(self.timing.batch, self.timing.catalog - Date().timeIntervalSince(self.lastCatalog)) : nil)
+            self.scheduleBatch()
         }
     }
 
@@ -299,6 +306,9 @@ public final class CodexActivityObservation {
                   self.environmentRevision == revision, !self.sleeping else { return }
             self.catalogRetryTask = nil
             self.pending.catalog = true
+            // Recovery already waited for its own backoff. The ordinary
+            // notification throttle must not defer this retry a second time.
+            self.lastCatalog = .distantPast
             self.processPending(reason: "catalogRetry")
         }
     }

@@ -27,7 +27,7 @@ public struct SignalStore: Sendable {
             let destination = directory.appendingPathComponent(signal.source + ".json")
             let files = try signalFiles()
             // Expired files do not accumulate indefinitely, even when the app is closed.
-            for file in files where read(file, now: .now) == nil { try? FileManager.default.removeItem(at: file) }
+            for file in files where read(file, now: .now) == nil { _ = unlink(file.path) }
             if !FileManager.default.fileExists(atPath: destination.path), try signalFiles().count >= 128 {
                 throw SignalError.full
             }
@@ -59,6 +59,16 @@ public struct SignalStore: Sendable {
         try withLock { try remove(source: source.lowercased()) }
     }
 
+    /// A menu or Settings row may still be showing the previous value for this source.
+    public func dismiss(_ signal: StatusSignal) throws {
+        guard StatusSignal.validSource(signal.source) else { throw SignalError.invalidSignal }
+        try prepare()
+        try withLock {
+            let file = directory.appendingPathComponent(signal.source + ".json")
+            if read(file, now: .now) == signal { try remove(source: signal.source) }
+        }
+    }
+
     private func remove(source: String) throws {
         let file = directory.appendingPathComponent(source + ".json")
         if unlink(file.path) != 0, errno != ENOENT { throw CocoaError(.fileWriteUnknown) }
@@ -86,7 +96,8 @@ public struct SignalStore: Sendable {
 
     private func signalFiles() throws -> [URL] {
         try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .filter { $0.pathExtension == "json" && !$0.hasDirectoryPath }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     private func read(_ url: URL, now: Date) -> StatusSignal? {

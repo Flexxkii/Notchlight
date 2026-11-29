@@ -7,11 +7,11 @@ struct CodexConnectionView: View {
     private var activityLabel: String {
         if let signal = model.activeSignal {
             if signal.isCodex { return signal.message }
-            return model.codex.isWorking ? "Codex is working · custom signal shown" : "Custom signal shown"
+            return model.codex.isWorking ? "Codex is working · custom signal active" : "Custom signal active"
         }
-        guard model.codex.activity?.isAvailable == true else { return "Activity unavailable · glow off" }
-        guard model.codex.isWorking else { return "Codex is idle · glow off" }
-        return model.effectsReduced ? "Codex is working · reduced effects" : "Codex is working · glow on"
+        guard model.codex.activity?.isAvailable == true else { return "Activity unavailable" }
+        guard model.codex.isWorking else { return "Codex is idle" }
+        return model.effectsReduced ? "Codex is working · reduced effects" : "Codex is working"
     }
 
     var body: some View {
