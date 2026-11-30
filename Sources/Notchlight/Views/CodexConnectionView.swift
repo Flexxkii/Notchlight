@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CodexConnectionView: View {
     @Bindable var model: BorderModel
+    private let connectionExplanation: LocalizedStringKey = "Reads usage through your signed-in Codex CLI and checks local session files for activity."
 
     private var activityLabel: String {
         if let signal = model.activeSignal {
@@ -20,14 +21,16 @@ struct CodexConnectionView: View {
                 Toggle(isOn: $model.codexLinked) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Connect to Codex").font(.headline)
-                        Text("Usage sets the line. Activity turns on the glow.")
+                        Text(connectionExplanation)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
                 .accessibilityLabel("Connect to Codex")
+                .accessibilityHint(Text(connectionExplanation))
                 .accessibilityIdentifier("codexConnectionToggle")
 
                 if model.codexLinked {

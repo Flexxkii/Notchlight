@@ -7,6 +7,42 @@ import Testing
 
 @MainActor
 struct CodexBorderTests {
+    @Test("Fresh installs wait for consent and relaunch honors both saved choices")
+    func connectionConsent() throws {
+        let suite = "CodexBorderTests.consent.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: home)
+        }
+        func launch() -> BorderModel {
+            let monitor = CodexMonitor(codexHome: home, readUsage: {
+                CodexUsageReadResult(accountFingerprint: nil, usage: .failure(.signInRequired))
+            })
+            return BorderModel(defaults: defaults, startOverlay: false, codexMonitor: monitor)
+        }
+
+        let fresh = launch()
+        #expect(!fresh.codexLinked && !fresh.codex.isMonitoring)
+        fresh.glow.toggle()
+        #expect(defaults.persistentDomain(forName: suite)?["codex.linked"] == nil)
+        fresh.codexLinked = true
+        #expect(fresh.codex.isMonitoring)
+        fresh.stopServices()
+
+        let connected = launch()
+        #expect(connected.codexLinked && connected.codex.isMonitoring)
+        connected.codexLinked = false
+        #expect(!connected.codex.isMonitoring)
+        connected.stopServices()
+
+        let disconnected = launch()
+        #expect(!disconnected.codexLinked && !disconnected.codex.isMonitoring)
+        disconnected.stopServices()
+    }
+
     @Test("timestamp-only activity changes do not invalidate the monitor")
     func unchangedActivity() {
         let monitor = CodexMonitor()
@@ -145,6 +181,7 @@ struct CodexBorderTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(false, forKey: "border.enabled")
+        defaults.set(true, forKey: "codex.linked")
         let model = BorderModel(defaults: defaults, startIntegration: false, startOverlay: false)
         model.borderColor = Color(.sRGB, red: 0.9, green: 0.1, blue: 0.2)
         model.workingColor = Color(.sRGB, red: 0.15, green: 0.55, blue: 1)
@@ -184,6 +221,7 @@ struct CodexBorderTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(false, forKey: "border.enabled")
+        defaults.set(true, forKey: "codex.linked")
         let model = BorderModel(defaults: defaults, startIntegration: false, startOverlay: false)
         model.startPercentage = 15
         model.endPercentage = 85
@@ -218,6 +256,7 @@ struct CodexBorderTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(false, forKey: "border.enabled")
+        defaults.set(true, forKey: "codex.linked")
         let model = BorderModel(defaults: defaults, startIntegration: false, startOverlay: false)
         model.glow = true
 
@@ -254,6 +293,7 @@ struct CodexBorderTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(false, forKey: "border.enabled")
+        defaults.set(true, forKey: "codex.linked")
         let model = BorderModel(defaults: defaults, startIntegration: false, startOverlay: false)
         model.codex.recordUsage(CodexUsageSnapshot(
             windows: [CodexUsageValue(usedPercent: 41, windowDurationMins: 10_080, resetsAt: nil)],
@@ -278,6 +318,7 @@ struct CodexBorderTests {
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         defaults.set(true, forKey: "border.enabled")
+        defaults.set(true, forKey: "codex.linked")
         let model = BorderModel(defaults: defaults, startIntegration: false, startOverlay: false)
         model.inactivityTimeoutMinutes = timeout
         return (model, defaults, suite)

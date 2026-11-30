@@ -3,6 +3,13 @@ import Testing
 import Diagnostics
 @testable import CodexIntegration
 
+private extension CodexRPCSession {
+    convenience init(cancellation: CodexCancellationToken, diagnostics: DiagnosticRecorder = .disabled,
+                     executable: URL, timeout: TimeInterval? = nil) {
+        self.init(cancellation: cancellation, diagnostics: diagnostics, timeout: timeout) { $0.executableURL = executable }
+    }
+}
+
 struct CodexRPCSessionTests {
     @Test("RPC session completes a fake helper exchange")
     func success() throws {

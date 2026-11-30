@@ -14,6 +14,11 @@ The installer merges Notchlight's entries into `$CODEX_HOME/hooks.json` (or
 `~/.codex/hooks.json`), preserves unrelated entries, and saves a backup before
 changing an existing file. It never edits authentication or hook trust records.
 
+The installer creates backups and replacement files with owner-only permissions.
+A custom Codex home must be owned by your account and protect its entries from
+other users' writes. Hook setup also checks for access rules that would grant
+other accounts access to new files.
+
 In Codex, use `/hooks` to review and trust the new hooks, then start a new chat.
 Codex may skip hooks until this review is complete. Move the app before setup;
 if you move it afterward, rerun setup and review the changed hook commands.

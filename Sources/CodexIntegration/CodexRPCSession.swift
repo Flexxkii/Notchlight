@@ -7,25 +7,25 @@ final class CodexRPCSession: @unchecked Sendable {
     private static let timeout: TimeInterval = 15
     private let cancellation: CodexCancellationToken
     private let diagnostics: DiagnosticRecorder
-    private let executableOverride: URL?
+    private let configureExecutable: (Process) throws -> Void
     private let timeoutOverride: TimeInterval?
     private var lastHelperSample = Date.distantPast
 
-    init(cancellation: CodexCancellationToken, diagnostics: DiagnosticRecorder = .disabled, executable: URL? = nil, timeout: TimeInterval? = nil) {
+    init(cancellation: CodexCancellationToken, diagnostics: DiagnosticRecorder = .disabled, timeout: TimeInterval? = nil,
+         configureExecutable: @escaping (Process) throws -> Void = CodexExecutable.configure) {
         self.cancellation = cancellation
         self.diagnostics = diagnostics
-        self.executableOverride = executable
+        self.configureExecutable = configureExecutable
         self.timeoutOverride = timeout
     }
 
     func readSnapshot() throws -> CodexUsageSnapshot {
         if cancellation.isCancelled { throw CodexUsageError.cancelled }
-        guard let executable = executableOverride ?? CodexExecutable.locate() else { throw CodexUsageError.executableUnavailable }
         let launchID = UUID().uuidString
         lastHelperSample = .distantPast
         let process = Process()
+        try configureExecutable(process)
         let input = Pipe(), output = Pipe(), error = Pipe()
-        process.executableURL = executable
         process.arguments = ["app-server", "--listen", "stdio://"]
         process.standardInput = input
         process.standardOutput = output
@@ -132,6 +132,7 @@ final class CodexRPCSession: @unchecked Sendable {
         case .signInRequired: "sign_in_required"
         case .incompatibleAccount: "incompatible_account"
         case .executableUnavailable: "executable_unavailable"
+        case .secureLaunchUnavailable: "secure_launch_unavailable"
         case .launchFailed: "launch_failed"
         }
     }

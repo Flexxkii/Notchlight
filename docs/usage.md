@@ -73,6 +73,8 @@ The implementation notes reference Apple’s [`NSScreen.auxiliaryTopLeftArea`](h
 
 The **Connect to Codex** switch lets account usage drive the border. Under **Usage display**, choose **Used** (the default) or **Remaining**. Remaining shows 100% minus the reported usage: for example, 41% used becomes 59% remaining. The choice is saved and updates the border length, preview, settings percentage, hover details, and notch menu. Resetting appearance preserves this choice.
 
+Fresh installs start disconnected. Turning the switch on starts the local session activity reader and requests usage through your signed-in Codex CLI. Usage reads require macOS 14.4 or later so macOS can verify the OpenAI-signed executable at launch. Notchlight checks ChatGPT and Codex desktop installations in Applications and the standard standalone CLI locations; shell wrappers and custom PATH entries are unsupported.
+
 **Usage window → Automatic** chooses the five-hour window when reported, otherwise the weekly window. You can also select a window explicitly. Missing limits are shown as unavailable, never as a measured 0% used or 100% remaining.
 
 The app reads usage about once per minute while Codex is working and every five minutes during healthy idle periods. It uses the installed Codex CLI’s [local app-server account API](https://learn.chatgpt.com/docs/app-server). It uses your existing Codex sign-in, makes no model requests, and never reads or stores authentication tokens. Refresh failures retain the last known value with a warning in settings. Quit the app or disconnect to stop its monitoring.

@@ -28,6 +28,8 @@ import CodexIntegration
         let attention = try StatusSignal(source: "codex-fixture", state: .attention, message: "Codex requested approval",
                                          codexSession: "session", codexTurn: "turn")
         model.signals.record([attention, signal])
+        #expect(model.activeSignal == signal)
+        model.codexLinked = true
         #expect(model.activeSignal == attention)
         #expect(!model.effectivePulse)
         model.codexLinked = false
@@ -43,6 +45,7 @@ import CodexIntegration
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = BorderModel(defaults: defaults, startIntegration: false, startOverlay: false)
         defer { model.stopServices() }
+        model.codexLinked = true
         model.codex.recordActivity(CodexActivitySnapshot(isWorking: true, activeTaskCount: 1,
                                                         isAvailable: true, detail: "Working", sampledAt: .now))
         model.glow = true

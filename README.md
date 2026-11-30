@@ -141,7 +141,7 @@ The repository and its releases are public.
 | Operating system | macOS 14 or later |
 | Visible notch border | A supported notched MacBook display |
 | Published 1.3.1 build | Apple Silicon (`arm64`) |
-| Optional Codex features | Installed Codex CLI/desktop app and an existing compatible sign-in |
+| Optional Codex usage reader (source build) | macOS 14.4 or later, an OpenAI-signed Codex CLI, and a compatible sign-in |
 | Building from source | Full Xcode 26+ with Swift 6.2+ and Icon Composer asset compilation |
 
 The minimum deployment target is macOS 14, but this release was built and checked

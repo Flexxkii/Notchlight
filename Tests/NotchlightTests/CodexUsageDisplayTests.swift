@@ -39,6 +39,7 @@ struct CodexUsageDisplayTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = BorderModel(defaults: defaults, startIntegration: false, startOverlay: false)
+        model.codexLinked = true
         model.startPercentage = 15
         model.endPercentage = 85
         model.codex.recordUsage(CodexUsageSnapshot(windows: [
@@ -68,6 +69,7 @@ struct CodexUsageDisplayTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = BorderModel(defaults: defaults, startIntegration: false, startOverlay: false)
+        model.codexLinked = true
         model.codexUsageDisplay = .remaining
         #expect(model.selectedUsagePercentage == nil)
         #expect(model.effectiveEndPercentage == 0)
