@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.2](https://github.com/Flexxkii/Notchlight/releases/tag/v1.3.2) — 2026-11-30
+
+- Verify the Codex executable's OpenAI signing identity at launch. The optional usage reader now requires macOS 14.4 or later.
+- Start new installations disconnected and explain CLI and local session access beside the Settings switch.
+- Create hook backups and replacement files with owner-only permissions before writing configuration data.
+
+[Release notes](docs/releases/1.3.2.md)
+
 ## [1.3.1](https://github.com/Flexxkii/Notchlight/releases/tag/v1.3.1) — 2026-11-30
 
 - Preserve folders during signal cleanup and keep newer signals when an older one is dismissed.
