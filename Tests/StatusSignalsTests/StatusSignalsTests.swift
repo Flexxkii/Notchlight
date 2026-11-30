@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Testing
 @testable import StatusSignals
 
@@ -93,10 +94,52 @@ struct StatusSignalsTests {
             .filter { $0.lastPathComponent.contains("backup") }
         #expect(backups.count == 1)
         #expect(try Data(contentsOf: backups[0]) == original)
+        for file in [config, backups[0]] {
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        }
         let invalid = Data("invalid".utf8)
         try invalid.write(to: config)
         #expect(throws: (any Error).self) { try CodexHookInstaller.install(executable: executable, codexHome: home) }
         #expect(try Data(contentsOf: config) == invalid)
+    }
+
+    @Test func hookFileIsPrivateBeforeFirstWriteAndCannotReplaceAnExistingFile() throws {
+        let home = temporaryStore().directory
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true,
+                                               attributes: [.posixPermissions: 0o755])
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = open(home.path, O_RDONLY | O_DIRECTORY)
+        try #require(directory >= 0)
+        defer { close(directory) }
+        let handle = try CodexHookInstaller.createPrivateFile("new", in: directory)
+        defer { try? handle.close() }
+        var info = stat()
+        #expect(fstat(handle.fileDescriptor, &info) == 0)
+        #expect(info.st_size == 0)
+        #expect(info.st_mode & 0o777 == 0o600)
+        #expect(throws: (any Error).self) { try CodexHookInstaller.createPrivateFile("new", in: directory) }
+    }
+
+    @Test func hookSetupRejectsInheritedFileAccessBeforeCopyingConfiguration() throws {
+        let home = temporaryStore().directory
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = home.appendingPathComponent("hooks.json")
+        let original = Data("{}".utf8)
+        try original.write(to: config)
+        let chmod = Process()
+        chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        chmod.arguments = ["+a", "everyone allow read,file_inherit", home.path]
+        try chmod.run()
+        chmod.waitUntilExit()
+        try #require(chmod.terminationStatus == 0)
+
+        #expect(throws: (any Error).self) {
+            try CodexHookInstaller.install(executable: URL(fileURLWithPath: "/usr/bin/true"), codexHome: home)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: home.path) == ["hooks.json"])
+        #expect(try Data(contentsOf: config) == original)
     }
 
     @Test func staleDismissalPreservesReplacementForSameSource() throws {

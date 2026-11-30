@@ -75,6 +75,7 @@ public struct CodexUsageSnapshot: Sendable {
 
 public enum CodexUsageError: Error, LocalizedError, Sendable, Equatable {
     case executableUnavailable
+    case secureLaunchUnavailable
     case launchFailed
     case timedOut
     case cancelled
@@ -85,7 +86,8 @@ public enum CodexUsageError: Error, LocalizedError, Sendable, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .executableUnavailable: "Codex is not installed."
+        case .executableUnavailable: "An OpenAI-signed Codex CLI could not be found."
+        case .secureLaunchUnavailable: "Reading Codex usage securely requires macOS 14.4 or later."
         case .launchFailed: "Codex could not be started."
         case .timedOut: "Codex usage information timed out."
         case .cancelled: "Codex usage request was cancelled."

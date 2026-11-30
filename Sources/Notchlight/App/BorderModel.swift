@@ -19,6 +19,7 @@ final class BorderModel {
     @ObservationIgnored private let widgetPublisher: WidgetSnapshotPublisher?
     var codexLinked: Bool {
         didSet {
+            defaults.set(codexLinked, forKey: "codex.linked")
             if integrationAllowed {
                 if codexLinked { codex.start() } else { codex.stop() }
             }
@@ -208,11 +209,11 @@ final class BorderModel {
     }
 
     init(defaults: UserDefaults = .standard, startIntegration: Bool = true, startOverlay: Bool = true,
-         diagnostics: DiagnosticRecorder = .disabled) {
+         diagnostics: DiagnosticRecorder = .disabled, codexMonitor: CodexMonitor? = nil) {
         self.diagnostics = diagnostics
         updates = UpdateController(start: startIntegration)
         widgetPublisher = startIntegration ? WidgetSnapshotPublisher(diagnostics: diagnostics) : nil
-        codex = CodexMonitor(diagnostics: diagnostics)
+        codex = codexMonitor ?? CodexMonitor(diagnostics: diagnostics)
         overlay = BorderOverlayController(diagnostics: diagnostics)
         self.defaults = defaults
         integrationAllowed = startIntegration
@@ -256,7 +257,7 @@ final class BorderModel {
             "strips.color.red": 1.0,
             "strips.color.green": 1.0,
             "strips.color.blue": 1.0,
-            "codex.linked": true,
+            "codex.linked": false,
             "codex.window": CodexUsageWindow.automatic.rawValue,
             "codex.usageDisplay": CodexUsageDisplay.used.rawValue
         ])
@@ -399,7 +400,6 @@ final class BorderModel {
         defaults.set(resolvedStripColor.redComponent, forKey: "strips.color.red")
         defaults.set(resolvedStripColor.greenComponent, forKey: "strips.color.green")
         defaults.set(resolvedStripColor.blueComponent, forKey: "strips.color.blue")
-        defaults.set(codexLinked, forKey: "codex.linked")
         defaults.set(codexWindow.rawValue, forKey: "codex.window")
         defaults.set(codexUsageDisplay.rawValue, forKey: "codex.usageDisplay")
         publishWidgetSnapshot()

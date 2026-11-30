@@ -3,50 +3,47 @@ import Testing
 @testable import CodexIntegration
 
 struct CodexExecutableTests {
-    private let home = URL(fileURLWithPath: "/Users/test user", isDirectory: true)
-
-    @Test("Finds current and legacy desktop CLI layouts", arguments: [
-        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
-        "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
-        "/Users/test user/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
-        "/Users/test user/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
-        "/Applications/ChatGPT.app/Contents/Resources/codex",
-        "/Applications/Codex.app/Contents/Resources/codex",
-        "/Users/test user/Applications/ChatGPT.app/Contents/Resources/codex",
-        "/Users/test user/Applications/Codex.app/Contents/Resources/codex"
-    ])
-    func desktopLayouts(executable: String) {
-        let result = CodexExecutable.locate(homeDirectory: home, searchPath: nil) { $0 == executable }
-        #expect(result?.path == executable)
+    @Test func searchesNativeDesktopBinariesAndKnownStandaloneLocations() {
+        let candidates = CodexExecutable.candidates(homeDirectory: URL(fileURLWithPath: "/Users/test"))
+        #expect(candidates.first?.path == "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
+        #expect(candidates.contains(URL(fileURLWithPath: "/Users/test/Applications/Codex.app/Contents/Resources/codex")))
+        #expect(candidates.contains(URL(fileURLWithPath: "/opt/homebrew/bin/codex")))
+        #expect(!candidates.contains { $0.path.hasSuffix("codex-cli/bin/codex") })
     }
 
-    @Test("Prefers the packaged launcher over the old layout and standalone CLI")
-    func launcherPreference() {
-        let launcher = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
-        let available = Set([launcher, "/Applications/ChatGPT.app/Contents/Resources/codex", "/opt/homebrew/bin/codex"])
-        let result = CodexExecutable.locate(homeDirectory: home, searchPath: nil, isExecutable: available.contains)
-        #expect(result?.path == launcher)
-    }
-
-    @Test("Retains standalone CLI discovery", arguments: [
-        "/opt/homebrew/bin/codex", "/usr/local/bin/codex", "/usr/bin/codex"
-    ])
-    func standalone(executable: String) {
-        let result = CodexExecutable.locate(homeDirectory: home, searchPath: nil) { $0 == executable }
-        #expect(result?.path == executable)
-    }
-
-    @Test("Skips unavailable candidates and finds an executable on PATH")
-    func searchPathFallback() {
-        let executable = "/Users/test user/tools/codex"
-        let result = CodexExecutable.locate(homeDirectory: home, searchPath: ":/unavailable:/Users/test user/tools:") {
-            $0 == executable
+    @Test func rejectsOtherSigners() {
+        let process = Process()
+        let expected: CodexUsageError
+        if #available(macOS 14.4, *) { expected = .executableUnavailable }
+        else { expected = .secureLaunchUnavailable }
+        #expect(throws: expected) {
+            try CodexExecutable.configure(process, candidates: [URL(fileURLWithPath: "/usr/bin/true")])
         }
-        #expect(result?.path == executable)
+        #expect(process.executableURL == nil)
     }
 
-    @Test("Does not return a candidate without an executable")
-    func unavailable() {
-        #expect(CodexExecutable.locate(homeDirectory: home, searchPath: "/missing") { _ in false } == nil)
+    // Exercise the real signatures when an official desktop installation is available.
+    private static let desktopCLI = URL(fileURLWithPath: "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
+
+    @available(macOS 14.4, *)
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: desktopCLI.path)))
+    func permitsOfficialCLIAndBindsIdentityAtLaunch() throws {
+        let process = Process()
+        let otherSigner = URL(fileURLWithPath: "/usr/bin/true")
+        try CodexExecutable.configure(process, candidates: [otherSigner, Self.desktopCLI])
+        #expect(process.executableURL == Self.desktopCLI)
+        process.arguments = ["--version"]
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+
+        let mismatch = Process()
+        try CodexExecutable.configure(mismatch, candidates: [Self.desktopCLI])
+        mismatch.executableURL = otherSigner
+        // Darwin can report denial synchronously or kill the child during exec.
+        do { try mismatch.run() } catch { return }
+        mismatch.waitUntilExit()
+        #expect(mismatch.terminationReason == .uncaughtSignal && mismatch.terminationStatus == SIGKILL)
     }
 }
