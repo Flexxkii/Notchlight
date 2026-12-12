@@ -97,29 +97,34 @@ struct CodexBorderTests {
 
     @Test("timeout edits and unrelated updates use the original idle transition")
     func modelTimeoutEditsAndUnrelatedUpdates() async throws {
-        let (model, defaults, suite) = makeVisibilityModel(timeout: 0.01)
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (model, defaults, suite) = makeVisibilityModel(timeout: 1)
+        defer { model.stopServices(); defaults.removePersistentDomain(forName: suite) }
         model.codex.recordActivity(snapshot(working: true))
         model.showOnlyWhileWorking = true
         model.codex.recordActivity(snapshot(working: false))
+        let original = try #require(model.idleSince)
         model.codex.recordUsage(CodexUsageSnapshot(windows: [], sampledAt: .now))
         model.lineWidth = 3
         await Task.yield()
         #expect(model.effectiveIsEnabled)
+        #expect(model.idleSince == original)
 
         model.inactivityTimeoutMinutes = 0.001
         try await Task.sleep(for: .milliseconds(180))
         #expect(!model.effectiveIsEnabled)
-
-        model.codex.recordActivity(snapshot(working: true))
-        model.inactivityTimeoutMinutes = 0.01
-        model.codex.recordActivity(snapshot(working: false))
-        try await Task.sleep(for: .milliseconds(100))
-        model.inactivityTimeoutMinutes = 0.02
-        try await Task.sleep(for: .milliseconds(100))
+        // Extending and then shortening must measure from the same
+        // transition, even if the shorter deadline has already passed.
+        model.inactivityTimeoutMinutes = 1
+        #expect(model.idleSince == original)
         #expect(model.effectiveIsEnabled)
-        try await Task.sleep(for: .milliseconds(1_300))
+        model.inactivityTimeoutMinutes = 0.001
         #expect(!model.effectiveIsEnabled)
+        model.codex.recordActivity(snapshot(working: true))
+        #expect(model.idleSince == nil)
+        model.inactivityTimeoutMinutes = 1
+        model.codex.recordActivity(snapshot(working: false))
+        #expect(try #require(model.idleSince) > original)
+        #expect(model.effectiveIsEnabled)
     }
 
     @Test("disconnect clears grace and stop does not rearm it")

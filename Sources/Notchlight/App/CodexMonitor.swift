@@ -153,8 +153,9 @@ final class CodexMonitor {
         guard isMonitoring, !sleeping, !usageExpired else { return }
         let deadline = UsageFreshness.deadline(sampledAt: usage.sampledAt, firstReset: reset)
         let reason: UsageRefreshPolicy.Reason = deadline == reset ? .reset : .expired
+        let wakeAt = ContinuousClock.now + .seconds(deadline.timeIntervalSince(now))
         expiryTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(deadline.timeIntervalSince(now))) } catch { return }
+            do { try await Task.sleep(until: wakeAt, clock: .continuous) } catch { return }
             guard let self, !Task.isCancelled, self.isMonitoring, !self.sleeping else { return }
             self.expiryTask = nil
             if Date() < deadline { self.updateExpiry(); return }

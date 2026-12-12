@@ -126,7 +126,7 @@ final class BorderModel {
     @ObservationIgnored private lazy var notchMenuController = NotchMenuController(model: self)
     @ObservationIgnored var openSettingsAction: (() -> Void)?
     @ObservationIgnored var exportDiagnosticsAction: (() -> Void)?
-    @ObservationIgnored private var idleSince: Date?
+    @ObservationIgnored private(set) var idleSince: Date?
     @ObservationIgnored private var inactivityTask: Task<Void, Never>?
     private var graceActive = false
     private var servicesStopped = false
@@ -505,8 +505,9 @@ final class BorderModel {
         // timeout always measures from when work actually stopped.
         guard remaining > 0 else { return }
         graceActive = true
+        let deadline = ContinuousClock.now + .seconds(remaining)
         inactivityTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             guard let self, !Task.isCancelled, !self.servicesStopped,
                   self.inactivityGeneration == generation,
                   self.idleSince == idleSince else { return }

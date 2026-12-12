@@ -28,4 +28,4 @@ jobs:
           python3 -B scripts/validation/test-widget-packaging.py
           python3 -B scripts/validation/test-release.py
       - name: Run Swift tests
-        run: swift test --disable-automatic-resolution
+        run: swift test --disable-automatic-resolution --no-parallel

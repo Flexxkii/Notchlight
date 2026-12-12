@@ -394,8 +394,9 @@ final class OverlayView: NSView {
             if keepFillDuringCollapse {
                 // The glow repeats forever, so transaction completion cannot
                 // be used as the completion signal for this finite transition.
+                let deadline = ContinuousClock.now + .milliseconds(280)
                 collapseTask = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(for: .milliseconds(280)) }
+                    do { try await Task.sleep(until: deadline, clock: .continuous) }
                     catch { return }
                     guard let self, self.renderGeneration == generation, !self.isExpanded else { return }
                     CATransaction.begin()

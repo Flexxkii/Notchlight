@@ -288,9 +288,12 @@ struct NotchHoverTests {
         let view = busyHoverView()
         view.setExpanded(true, animated: false)
         view.setExpanded(false, animated: true)
-        try await Task.sleep(for: .milliseconds(340))
         let fill = try #require(view.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first(where: { $0.name == "fill" }))
         let border = try #require(view.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first(where: { $0.name == "border" }))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !fill.isHidden && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(fill.isHidden)
         #expect(border.animation(forKey: "borderPulseOpacity") != nil)
     }

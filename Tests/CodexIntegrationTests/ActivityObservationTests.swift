@@ -454,6 +454,7 @@ struct ActivityObservationTests {
         timing.catalog = 0.25
         let f = try Fixture(timing: timing)
         defer { f.close() }
+        let started = ContinuousClock.now
         try await f.start()
         for index in 0..<40 {
             f.watcher.emit(ActivityFileChanges(catalog: true))
@@ -461,7 +462,12 @@ struct ActivityObservationTests {
             try await Task.sleep(for: .milliseconds(10))
             if index == 12 { #expect(f.values.last?.isWorking == true) }
         }
-        #expect(try f.reads(operation: "databaseQuery").count <= 3)
+        // The number of throttle windows depends on elapsed time. The
+        // scheduler can stretch forty sleeps well beyond 400 milliseconds.
+        let queries = try f.reads(operation: "databaseQuery").count
+        let elapsed = started.duration(to: .now)
+        #expect(queries > 0 && queries < 40)
+        #expect(.seconds(Double(queries - 1) * timing.catalog) <= elapsed)
         try f.append("task_complete"); f.emit()
         try await wait { f.values.last?.isWorking == false }
     }
@@ -518,9 +524,13 @@ struct ActivityObservationTests {
         #expect(try f.reads(operation: "databaseQuery").last?["errorCategory"] as? String == "walUnavailable")
         #expect(try Data(contentsOf: url) == baseline)
         #expect(!FileManager.default.fileExists(atPath: url.path + "-wal"))
-        // An unrelated log event while unavailable must not cancel recovery.
+        // Let the unrelated event and its unknown-path lookup finish before
+        // restoring the WAL. Only the scheduled retry can discover recovery.
         f.emit()
-        try await Task.sleep(for: .milliseconds(100))
+        try await wait {
+            (try? f.reads().contains { $0["reason"] as? String == "event" && $0["databaseAvailable"] as? Bool == false
+                && $0["trigger"] as? String == "catalog" }) == true
+        }
 
         var database: OpaquePointer?
         #expect(sqlite3_open(url.path, &database) == SQLITE_OK)
