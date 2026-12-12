@@ -560,19 +560,47 @@ struct ActivityObservationTests {
         let f = try Fixture(timing: timing)
         defer { f.close() }
         try f.sql("DROP TABLE threads")
-        try await f.start()
-        try await Task.sleep(for: .milliseconds(300))
-        let attempts = try f.reads().count
-        #expect(attempts >= 3 && attempts <= 4)
+        // Publication follows retry scheduling. Wait for the initial read
+        // and two retries before suspending the next pending backoff.
+        f.begin(includeFreshness: true)
+        try await wait { f.values.count >= 3 }
         f.observation.environmentChanged(.sleep)
+        let attempts = try f.reads(phase: "begin").count
+        let reads = try f.reads()
+        let times = reads.compactMap { $0["monotonicNanoseconds"] as? UInt64 }
+        try #require(times.count >= 3)
+        #expect(reads[1]["reason"] as? String == "catalogRetry")
+        #expect(reads[2]["reason"] as? String == "catalogRetry")
+        #expect(times[1] >= times[0] + 40_000_000)
+        #expect(times[2] >= times[1] + 80_000_000)
         try await Task.sleep(for: .milliseconds(220))
-        #expect(try f.reads().count == attempts)
+        let duringSleep = try f.reads(phase: "begin").count
+        #expect(duringSleep == attempts)
+        let beforeWake = f.values.count
         f.observation.environmentChanged(.wake)
-        try await wait { (try? f.reads().count) ?? 0 > attempts }
+        try await wait { f.values.count > beforeWake }
         f.observation.stop()
-        let stopped = try f.reads().count
+        #expect(try f.reads().dropFirst(attempts).first?["reason"] as? String == "lifecycle")
+        let stopped = try f.reads(phase: "begin").count
         try await Task.sleep(for: .milliseconds(220))
-        #expect(try f.reads().count == stopped)
+        let afterStop = try f.reads(phase: "begin").count
+        #expect(afterStop == stopped)
+    }
+
+    @Test("stopping before a queued reconciliation starts prevents the read")
+    func stopQueuedRead() async throws {
+        let f = try Fixture()
+        defer { f.close() }
+        try await f.start()
+        // Enqueue and cancel in one main-actor turn, then let a fresh
+        // subscription run to completion on the same reader.
+        f.observation.receive(.init(reconcile: true))
+        f.observation.stop()
+        f.begin()
+        try await wait { f.values.count == 2 }
+        let reasons = try f.reads().compactMap { $0["reason"] as? String }
+        #expect(reasons == ["lifecycle", "lifecycle"])
+        #expect(try f.reads(phase: "begin").count == 2)
     }
 
     @Test("cancellation and replacement subscribers reject old callbacks")
@@ -798,9 +826,9 @@ private final class Fixture {
         }
     }
 
-    func begin() {
+    func begin(includeFreshness: Bool = false) {
         consumer?.cancel()
-        let stream = observation.snapshots()
+        let stream = observation.snapshots(includeFreshness: includeFreshness)
         consumer = Task { [weak self] in
             for await value in stream { self?.values.append(value) }
         }
@@ -833,8 +861,9 @@ private final class Fixture {
         return try files.filter { $0.pathExtension == "jsonl" }.flatMap { url in
             try Data(contentsOf: url).split(separator: 10).compactMap { line -> [String: Any]? in
                 guard let record = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                      let fields = record["fields"] as? [String: Any], fields["operation"] as? String == operation,
+                      var fields = record["fields"] as? [String: Any], fields["operation"] as? String == operation,
                       fields["phase"] as? String == phase else { return nil }
+                fields["monotonicNanoseconds"] = record["monotonicNanoseconds"]
                 return fields
             }
         }

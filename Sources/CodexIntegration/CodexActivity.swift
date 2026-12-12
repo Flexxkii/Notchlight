@@ -91,6 +91,9 @@ public actor CodexActivityReader {
     /// Runs entirely on the reader actor; no suspension can interleave cache mutations.
     func refresh(paths: Set<String>?, refreshCatalog: Bool, launchDate: Date?,
                  reason: String, now: Date = Date(), trigger: String = "initial") -> ActivityRefresh {
+        // Sleep or stop can cancel a queued request before it reaches this
+        // actor. Only count work that actually started as a read.
+        guard !Task.isCancelled else { return ActivityRefresh(snapshot: unavailable(at: now)) }
         sampledBytesRead = 0
         sampledChangedFiles = 0
         sampledMetadataChecks = 0

@@ -57,16 +57,22 @@ struct SwipeMonitoringTests {
     func terminalAndFallbackCoalesce() async throws {
         let coordinator = SpaceTransitionCoordinator(
             hiddenDelay: 0.01, revealDuration: 0.02, gestureWatchdog: 1,
-            gestureSettle: 0.04, postGestureSuppression: 0.12)
+            gestureSettle: 0.04, postGestureSuppression: 1)
         var phases: [SpaceTransitionCoordinator.Phase] = []
-        coordinator.onPhaseChange = { phases.append($0) }
+        var revealTime: ContinuousClock.Instant?
+        coordinator.onPhaseChange = { phase in
+            phases.append(phase)
+            if phase == .revealing { revealTime = .now }
+        }
         coordinator.beginGesture()
+        let ending = ContinuousClock.now
         coordinator.endGesture()
-        try await Task.sleep(for: .milliseconds(15))
         #expect(coordinator.phase == .hidden)
         coordinator.beginFallback()
         try await waitUntil(coordinator, reaches: .idle)
         #expect(phases == [.hidden, .revealing, .idle])
+        let revealed = try #require(revealTime)
+        #expect(revealed - ending >= .milliseconds(40))
         coordinator.beginFallback()
         #expect(coordinator.phase == .idle)
     }
