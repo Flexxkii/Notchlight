@@ -404,8 +404,15 @@ internal enum DiagnosticReport {
 
         mutating func identifyProducer(_ fields: [String: Any]) {
             guard producer == nil, let version = fields["version"] as? String,
-                  let build = fields["build"] as? String, let image = fields["executableUUID"] as? String,
-                  let uuid = UUID(uuidString: image) else { return }
+                  let build = fields["build"] as? String, var image = fields["executableUUID"] as? String else { return }
+            // DiagnosticEnvironment records the 16 LC_UUID bytes as 32 hex
+            // digits. Also accept the canonical form used by release tools.
+            if image.utf8.count == 32, image.allSatisfy(\.isHexDigit) {
+                for offset in [20, 16, 12, 8] {
+                    image.insert("-", at: image.index(image.startIndex, offsetBy: offset))
+                }
+            }
+            guard let uuid = UUID(uuidString: image) else { return }
             let valid = [version, build].allSatisfy {
                 $0 == "unknown" || (!$0.isEmpty && $0.count <= 30 && $0.allSatisfy { $0.isNumber || $0 == "." })
             }

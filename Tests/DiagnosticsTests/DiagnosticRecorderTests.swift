@@ -84,11 +84,13 @@ struct DiagnosticRecorderTests {
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: meta)) as? [String: Any])
         let exporter = try #require(json["exporter"] as? [String: Any])
         #expect(json["schemaVersion"] as? Int == 2)
-        #expect(exporter["executableUUID"] as? String != identity)
-        #expect(exporter["executableUUID"] != nil)
+        let current = try #require(exporter["executableUUID"] as? String)
+        #expect(current.count == 32)
+        #expect(current != identity.replacingOccurrences(of: "-", with: "").lowercased())
         let report = try #require(extractedFiles.first { $0.lastPathComponent == "report.md" })
         let text = try String(contentsOf: report, encoding: .utf8)
         #expect(text.contains("1.0 (build 3), executable " + identity))
+        #expect(text.lowercased().replacingOccurrences(of: "-", with: "").contains("executable " + current))
         let logs = try extractedFiles.filter { $0.pathExtension == "jsonl" }.map { try String(contentsOf: $0, encoding: .utf8) }
         #expect(logs.contains { $0.contains("active_task_count") })
         recorder.shutdown()
@@ -292,6 +294,9 @@ struct DiagnosticRecorderTests {
         let total = files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
         #expect(recorder.isEnabled)
         #expect(total <= config.maximumTotalBytes)
+        #expect(!files.contains { $0.lastPathComponent.hasSuffix("-00000.jsonl") })
+        let report = try DiagnosticReport.render(logURLs: files)
+        #expect(report.contains("Recorded by Notchlight"))
         for file in files {
             let data = try Data(contentsOf: file)
             #expect(data.count <= config.maximumFileBytes)
