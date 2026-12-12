@@ -565,7 +565,14 @@ public final class DiagnosticRecorder: @unchecked Sendable {
     private func prune() throws {
         guard FileManager.default.fileExists(atPath: directory.path) else { return }
         let files = try logFiles().map { url in (url, try url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])) }
-            .sorted { ($0.1.creationDate ?? .distantPast) < ($1.1.creationDate ?? .distantPast) }
+            .sorted { lhs, rhs in
+                let first = lhs.1.creationDate ?? .distantPast
+                let second = rhs.1.creationDate ?? .distantPast
+                // A single drain can create several segments at the same
+                // timestamp. The zero-padded index orders them oldest first.
+                if first == second { return lhs.0.lastPathComponent < rhs.0.lastPathComponent }
+                return first < second
+            }
         var bytes = files.reduce(0) { $0 + ($1.1.fileSize ?? 0) }
         let cutoff = wallClock().addingTimeInterval(-config.maximumAge)
         pruneAt = wallClock().addingTimeInterval(config.maximumAge)
