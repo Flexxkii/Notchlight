@@ -33,6 +33,23 @@ struct DiagnosticReportTests {
         #expect(report.contains("Multiple recorder sessions"))
     }
 
+    @Test("a malformed multibyte image ID does not hide a later valid producer")
+    func malformedImageID() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        // Full-width hex characters can occupy 32 bytes but fewer than 32 characters.
+        let malformed = String(repeating: "Ａ", count: 10) + "ab"
+        let uuid = UUID().uuidString
+        let lines = [malformed, uuid].enumerated().map { index, image in
+            line(session: "A", sequence: index + 1, mono: index, event: "context",
+                 fields: ["version": "1.3.3", "build": "15", "executableUUID": image])
+        }
+        try write(lines: lines, to: file)
+        let text = try DiagnosticReport.render(logURLs: [file])
+        #expect(text.contains("1.3.3 (build 15), executable " + uuid))
+        #expect(!text.contains(malformed))
+    }
+
     @Test("marks truncated and invalid lines and incomplete operations")
     func malformedAndIncompleteData() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("diagnostic-report-\(UUID().uuidString)")

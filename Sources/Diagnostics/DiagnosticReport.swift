@@ -407,7 +407,7 @@ internal enum DiagnosticReport {
                   let build = fields["build"] as? String, var image = fields["executableUUID"] as? String else { return }
             // DiagnosticEnvironment records the 16 LC_UUID bytes as 32 hex
             // digits. Also accept the canonical form used by release tools.
-            if image.utf8.count == 32, image.allSatisfy(\.isHexDigit) {
+            if image.utf8.count == 32, image.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
                 for offset in [20, 16, 12, 8] {
                     image.insert("-", at: image.index(image.startIndex, offsetBy: offset))
                 }
