@@ -561,18 +561,26 @@ struct ActivityObservationTests {
         defer { f.close() }
         try f.sql("DROP TABLE threads")
         try await f.start()
-        try await Task.sleep(for: .milliseconds(300))
-        let attempts = try f.reads().count
-        #expect(attempts >= 3 && attempts <= 4)
+        // Wait for completed retries. At a fixed 300 ms cutoff, the next
+        // read can already be in flight when the observer goes to sleep.
+        try await wait { ((try? f.reads().count) ?? 0) >= 3 }
         f.observation.environmentChanged(.sleep)
+        let attempts = try f.reads(phase: "begin").count
+        let reads = try f.reads()
+        let times = reads.compactMap { $0["monotonicNanoseconds"] as? UInt64 }
+        try #require(times.count >= 3)
+        #expect(reads[1]["reason"] as? String == "catalogRetry")
+        #expect(reads[2]["reason"] as? String == "catalogRetry")
+        #expect(times[1] >= times[0] + 40_000_000)
+        #expect(times[2] >= times[1] + 80_000_000)
         try await Task.sleep(for: .milliseconds(220))
-        #expect(try f.reads().count == attempts)
+        #expect(try f.reads(phase: "begin").count == attempts)
         f.observation.environmentChanged(.wake)
         try await wait { (try? f.reads().count) ?? 0 > attempts }
         f.observation.stop()
-        let stopped = try f.reads().count
+        let stopped = try f.reads(phase: "begin").count
         try await Task.sleep(for: .milliseconds(220))
-        #expect(try f.reads().count == stopped)
+        #expect(try f.reads(phase: "begin").count == stopped)
     }
 
     @Test("cancellation and replacement subscribers reject old callbacks")
@@ -833,8 +841,9 @@ private final class Fixture {
         return try files.filter { $0.pathExtension == "jsonl" }.flatMap { url in
             try Data(contentsOf: url).split(separator: 10).compactMap { line -> [String: Any]? in
                 guard let record = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                      let fields = record["fields"] as? [String: Any], fields["operation"] as? String == operation,
+                      var fields = record["fields"] as? [String: Any], fields["operation"] as? String == operation,
                       fields["phase"] as? String == phase else { return nil }
+                fields["monotonicNanoseconds"] = record["monotonicNanoseconds"]
                 return fields
             }
         }
