@@ -3,6 +3,7 @@ import CodexIntegration
 import Foundation
 import Observation
 import Diagnostics
+import WidgetShared
 
 @MainActor
 @Observable
@@ -13,6 +14,7 @@ final class CodexMonitor {
     private(set) var activity: CodexActivitySnapshot?
     private(set) var isRefreshing = false
     private(set) var isMonitoring = false
+    private(set) var usageExpired = false
 
     @ObservationIgnored var onChange: (() -> Void)?
     @ObservationIgnored var onWidgetChange: (() -> Void)?
@@ -24,6 +26,8 @@ final class CodexMonitor {
     @ObservationIgnored private var usageTask: Task<Void, Never>?
     @ObservationIgnored private var activityTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var expiryTask: Task<Void, Never>?
+    @ObservationIgnored private var healthyUncertainReads = 0
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var usageGeneration = 0
     @ObservationIgnored private var sleeping = false
@@ -33,6 +37,7 @@ final class CodexMonitor {
     @ObservationIgnored private var nextUsageRefresh = Date.distantPast
 
     var isWorking: Bool { activity?.isAvailable == true && activity?.isWorking == true }
+    var usageIsStale: Bool { usage != nil && (usageError != nil || usageExpired) }
 
     init(diagnostics: DiagnosticRecorder = .disabled, codexHome: URL? = nil,
          workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
@@ -66,11 +71,12 @@ final class CodexMonitor {
         nextUsageRefresh = .distantPast
         isRefreshing = false
         diagnostics.updateContext(["usage_refreshing": .bool(false)])
-        if !sleeping, isMonitoring { scheduleUsageRefresh(after: 0) }
+        updateExpiry()
+        if !sleeping, isMonitoring { scheduleUsageRefresh(after: 0, reason: .wake) }
         onChange?()
     }
 
-    func start() {
+    func start(reason: UsageRefreshPolicy.Reason = .startup) {
         guard !isMonitoring else { return }
         isMonitoring = true
         accountObserver.start { [weak self] in self?.invalidateAccount() }
@@ -78,7 +84,8 @@ final class CodexMonitor {
         diagnostics.updateContext(["codex_monitoring": .bool(true)])
         generation += 1
         let current = generation
-        scheduleUsageRefresh(after: 0)
+        updateExpiry()
+        scheduleUsageRefresh(after: 0, reason: reason)
         let activityStream = activityObservation.snapshots(includeFreshness: true)
         activityTask = Task { [weak self] in
             for await snapshot in activityStream {
@@ -92,6 +99,10 @@ final class CodexMonitor {
         generation += 1
         usageGeneration &+= 1
         usageTask?.cancel()
+        expiryTask?.cancel()
+        expiryTask = nil
+        usageExpired = false
+        healthyUncertainReads = 0
         activityTask?.cancel()
         activityObservation.stop()
         accountObserver.stop()
@@ -112,11 +123,13 @@ final class CodexMonitor {
         onChange?()
     }
 
-    func refresh() {
+    func refresh() { refresh(reason: .manual) }
+
+    private func refresh(reason: UsageRefreshPolicy.Reason) {
         guard isMonitoring, !sleeping, !isRefreshing else { return }
         let current = generation, usageEpoch = usageGeneration
         refreshTask = Task { [weak self] in
-            await self?.refreshUsage(generation: current, usageEpoch: usageEpoch)
+            await self?.refreshUsage(generation: current, usageEpoch: usageEpoch, reason: reason)
         }
     }
 
@@ -124,7 +137,31 @@ final class CodexMonitor {
         usage = snapshot
         usageError = nil
         usageFailure = nil
+        updateExpiry()
         onChange?()
+    }
+
+    /// Keep a separate deadline so a read still in flight cannot leave old
+    /// data looking current. An expired reply only gets the normal retry timer.
+    private func updateExpiry() {
+        expiryTask?.cancel()
+        expiryTask = nil
+        guard let usage else { usageExpired = false; return }
+        let reset = usage.windows.compactMap(\.resetsAt).min()
+        let now = Date()
+        usageExpired = !UsageFreshness.isCurrent(sampledAt: usage.sampledAt, firstReset: reset, at: now)
+        guard isMonitoring, !sleeping, !usageExpired else { return }
+        let deadline = UsageFreshness.deadline(sampledAt: usage.sampledAt, firstReset: reset)
+        let reason: UsageRefreshPolicy.Reason = deadline == reset ? .reset : .expired
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(deadline.timeIntervalSince(now))) } catch { return }
+            guard let self, !Task.isCancelled, self.isMonitoring, !self.sleeping else { return }
+            self.expiryTask = nil
+            if Date() < deadline { self.updateExpiry(); return }
+            self.usageExpired = true
+            self.onChange?()
+            self.refresh(reason: reason)
+        }
     }
 
     func recordRead(_ result: CodexUsageReadResult) {
@@ -143,6 +180,7 @@ final class CodexMonitor {
     func recordFailure(_ failure: CodexUsageError) {
         usageFailure = failure
         if failure == .signInRequired || failure == .incompatibleAccount { usage = nil; widgetActivity = nil }
+        if usage == nil { updateExpiry() }
         usageError = failure.localizedDescription
         onChange?()
     }
@@ -154,16 +192,19 @@ final class CodexMonitor {
             || activity?.isAvailable != snapshot.isAvailable
             || activity?.activeTaskCount != snapshot.activeTaskCount
             || activity?.detail != snapshot.detail
+            || activity?.unavailability != snapshot.unavailability
         guard changed else { return }
         activity = snapshot
+        if snapshot.isAvailable { healthyUncertainReads = 0 }
         if isMonitoring, !isRefreshing, isWorking,
-           nextUsageRefresh.timeIntervalSinceNow > 60 {
-            scheduleUsageRefresh(after: max(0, 60 - Date().timeIntervalSince(usage?.sampledAt ?? .distantPast)))
+           nextUsageRefresh.timeIntervalSinceNow > UsageRefreshPolicy.activeInterval {
+            scheduleUsageRefresh(after: max(0, UsageRefreshPolicy.activeInterval - Date().timeIntervalSince(usage?.sampledAt ?? .distantPast)),
+                                 reason: .working)
         }
         onChange?()
     }
 
-    private func scheduleUsageRefresh(after delay: TimeInterval) {
+    private func scheduleUsageRefresh(after delay: TimeInterval, reason: UsageRefreshPolicy.Reason) {
         usageTask?.cancel()
         guard isMonitoring, !sleeping else { usageTask = nil; return }
         nextUsageRefresh = Date().addingTimeInterval(delay)
@@ -171,11 +212,11 @@ final class CodexMonitor {
         usageTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard let self, self.generation == current, !Task.isCancelled else { return }
-            await self.refreshUsage(generation: current, usageEpoch: usageEpoch)
+            await self.refreshUsage(generation: current, usageEpoch: usageEpoch, reason: reason)
         }
     }
 
-    private func refreshUsage(generation current: Int, usageEpoch: Int) async {
+    private func refreshUsage(generation current: Int, usageEpoch: Int, reason: UsageRefreshPolicy.Reason) async {
         guard isMonitoring, !sleeping, !isRefreshing, !Task.isCancelled,
               generation == current, usageGeneration == usageEpoch else { return }
         isRefreshing = true
@@ -184,18 +225,29 @@ final class CodexMonitor {
         var outcome: DiagnosticOutcome = .success
         diagnostics.updateContext(["usage_refreshing": .bool(true)])
         defer {
-            diagnostics.endInterval(interval, outcome: outcome)
+            diagnostics.endInterval(interval, outcome: outcome, fields: ["reason": .string(reason.rawValue)])
             if generation == current, usageGeneration == usageEpoch {
                 isRefreshing = false
                 diagnostics.updateContext(["usage_refreshing": .bool(false)])
-                scheduleUsageRefresh(after: UsageRefreshPolicy.delay(
+                let hasUsage = usage?.windows.isEmpty == false
+                if activity?.isAvailable == false && hasUsage && !usageIsStale && outcome == .success {
+                    healthyUncertainReads = min(2, healthyUncertainReads + 1)
+                } else { healthyUncertainReads = 0 }
+                let delay = UsageRefreshPolicy.delay(
                     working: isWorking, activityAvailable: activity?.isAvailable == true,
-                    hasUsage: usage != nil, failed: usageError != nil))
+                    hasUsage: hasUsage, failed: usageIsStale || usageError != nil,
+                    healthyUncertainReads: healthyUncertainReads)
+                let nextReason: UsageRefreshPolicy.Reason = delay == UsageRefreshPolicy.idleInterval
+                    ? .idle : (isWorking && hasUsage && !usageIsStale ? .working : .recovery)
+                scheduleUsageRefresh(after: delay, reason: nextReason)
+                // A failed or empty result can otherwise leave the overlay
+                // displaying its in-flight label until another state change.
+                if !hasUsage { onChange?() }
             }
         }
         let result = await readUsage()
         guard !Task.isCancelled, generation == current, usageGeneration == usageEpoch else { outcome = .cancelled; return }
-        guard accountRevision == accountObserver.revision else { invalidateAccount(); return }
+        guard accountRevision == accountObserver.revision else { outcome = .cancelled; invalidateAccount(); return }
         if case .failure(let usageFailure) = result.usage {
             outcome = .failed
             diagnostics.record(.failure, fields: [
@@ -212,6 +264,6 @@ final class CodexMonitor {
     func invalidateAccount() {
         let wasMonitoring = isMonitoring
         stop()
-        if wasMonitoring { start() }
+        if wasMonitoring { start(reason: .accountChange) }
     }
 }

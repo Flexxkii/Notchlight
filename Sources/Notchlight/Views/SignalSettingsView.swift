@@ -13,7 +13,11 @@ struct SignalSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 if model.attentionEnabled {
                     Button("Set Up Codex Hooks…", action: setup.installHooks)
-                        .disabled(setup.isBusy)
+                        .disabled(setup.isBusy || !model.codexLinked)
+                    if !model.codexLinked {
+                        Text("Turn on “Connect to Codex” to set up hooks and receive attention alerts. Custom signals work independently.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Text("Requires local Codex hooks and a one-time review in Codex using /hooks. Requests handled by automatic approval may appear briefly. Remote chats and unsupported tools may not report requests.")
                         .font(.caption).foregroundStyle(.secondary)
                 }

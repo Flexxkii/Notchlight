@@ -504,7 +504,7 @@ final class OverlayView: NSView {
     private func installPulseIfNeeded() {
         borderLayer.removeAnimation(forKey: "borderPulseOpacity")
         borderLayer.removeAnimation(forKey: "borderPulseRadius")
-        let pulseActive = glow && pulse && !strokeRange.isEmpty && !reduceMotion
+        let pulseActive = isEnabled && glow && pulse && !strokeRange.isEmpty && !reduceMotion
         diagnostics.updateContext(["pulse.animationActive": .bool(pulseActive)])
         guard pulseActive else { return }
 

@@ -142,13 +142,13 @@ struct DiagnosticReportStreamingTests {
 
         | State combination | Samples | Observed interval (s) | Weighted CPU | Peak memory |
         |---|---:|---:|---:|---:|
-        | codex_connected=true,codex_working=true,settings_visible=false,preview_pulse_active=false,visible=true,reduceMotion=false | 1 | 1.000 | 50.00% | \(bytes(4096)) |
+        | Working · codex_connected=true,codex_working=true,codex_activity_available=unknown,system_sleeping=unknown,settings_visible=false,preview_pulse_active=false,visible=true,reduceMotion=false | 1 | 1.000 | 50.00% | \(bytes(4096)) |
 
         Mixed samples excluded from state rows: 1. CPU and resource metrics are not attributed exclusively to any state.
 
         ### Operations
 
-        - `rpcLimits`: 2 calls, 2 failed, average 1.000 ms, p95 1.500 ms, max 1.500 ms
+        - `rpcLimits`: 2 calls, 1 failed, 1 unavailable, average 1.000 ms, p95 1.500 ms, max 1.500 ms
 
         ### Helpers
 

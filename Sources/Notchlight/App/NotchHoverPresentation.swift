@@ -34,7 +34,7 @@ enum NotchHoverPresentation {
             let resetText = usage.resetsAt.map { resetDateText($0) } ?? "Unavailable"
             return NotchHoverContent(
                 usageText: usageText,
-                usageCaption: usageCaption,
+                usageCaption: "Last known · \(usage.title)",
                 resetText: resetText,
                 resetCaption: "Last known reset"
             )

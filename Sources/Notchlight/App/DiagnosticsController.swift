@@ -14,6 +14,12 @@ final class DiagnosticsController {
     private(set) var isExporting = false
     private(set) var lastExportURL: URL?
     var exportError: String?
+    var detailedRecording: Bool {
+        didSet {
+            defaults.set(detailedRecording, forKey: "diagnostics.detailed")
+            recorder.setDetailedRecording(detailedRecording)
+        }
+    }
 
     var recordingEnabled: Bool {
         get { enabled }
@@ -30,8 +36,10 @@ final class DiagnosticsController {
         defaults.register(defaults: ["diagnostics.enabled": true])
         let activeRecorder = recorder ?? DiagnosticRecorder(enabled: defaults.bool(forKey: "diagnostics.enabled"))
         self.recorder = activeRecorder
+        detailedRecording = defaults.bool(forKey: "diagnostics.detailed")
         enabled = activeRecorder.status.isEnabled
         errorCategory = activeRecorder.status.errorCategory
+        activeRecorder.setDetailedRecording(detailedRecording)
         activeRecorder.updateContext([
             "system_sleeping": .bool(false),
             "settings_visible": .bool(false),

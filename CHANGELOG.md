@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.3 (unreleased)
+
+- Clarify activity, allowance resets, window selection and attention setup.
+- Stop paused pulses and reduce idle diagnostics, catalog queries and refreshes.
+- Separate diagnostic outcomes and verify packaged versions and revision.
+
+[Release notes](docs/releases/1.3.3.md)
+
 ## [1.3.2](https://github.com/Flexxkii/Notchlight/releases/tag/v1.3.2) — 2026-11-30
 
 - Verify the Codex executable's OpenAI signing identity at launch. The optional usage reader now requires macOS 14.4 or later.

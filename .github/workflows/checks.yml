@@ -1,0 +1,31 @@
+name: Notchlight checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Show test environment
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: Compare bundled documents
+        run: ./scripts/sync-legal.sh --check
+      - name: Verify release inputs and packaging contracts
+        run: |
+          python3 -B scripts/verify-release.py
+          python3 -B scripts/validation/test-widget-packaging.py
+          python3 -B scripts/validation/test-release.py
+      - name: Run Swift tests
+        run: swift test --disable-automatic-resolution

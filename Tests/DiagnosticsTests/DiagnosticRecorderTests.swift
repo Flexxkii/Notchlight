@@ -49,8 +49,14 @@ struct DiagnosticRecorderTests {
         let archive = FileManager.default.temporaryDirectory.appendingPathComponent("diagnostics-\(UUID().uuidString).zip")
         defer { try? FileManager.default.removeItem(at: directory); try? FileManager.default.removeItem(at: archive) }
         let recorder = DiagnosticRecorder(directory: directory)
+        // Simulate a retained segment from a previous producer, after the
+        // session-start file has already been removed.
+        let retained = directory.appendingPathComponent("session-old-00002.jsonl")
+        let identity = UUID().uuidString
+        let previous: [String: Any] = ["sessionUUID": "old", "sequence": 210, "event": "context",
+            "fields": ["version": "1.0", "build": "3", "executableUUID": identity]]
+        try JSONSerialization.data(withJSONObject: previous).write(to: retained)
         recorder.record(.context, fields: ["active_task_count": .int(1)])
-        recorder.flush()
         try recorder.export(to: archive)
         #expect(FileManager.default.fileExists(atPath: archive.path))
         #expect((try FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber)?.intValue ?? 0 > 0)
@@ -74,8 +80,17 @@ struct DiagnosticRecorderTests {
         #expect(!entries.contains("/._"))
         #expect(!entries.contains("__MACOSX"))
         let extractedFiles = (FileManager.default.enumerator(at: extraction, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }) ?? []
-        #expect(extractedFiles.contains { $0.lastPathComponent == "metadata.json" })
-        #expect(extractedFiles.contains { $0.lastPathComponent == "report.md" })
+        let meta = try #require(extractedFiles.first { $0.lastPathComponent == "metadata.json" })
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: meta)) as? [String: Any])
+        let exporter = try #require(json["exporter"] as? [String: Any])
+        #expect(json["schemaVersion"] as? Int == 2)
+        #expect(exporter["executableUUID"] as? String != identity)
+        #expect(exporter["executableUUID"] != nil)
+        let report = try #require(extractedFiles.first { $0.lastPathComponent == "report.md" })
+        let text = try String(contentsOf: report, encoding: .utf8)
+        #expect(text.contains("1.0 (build 3), executable " + identity))
+        let logs = try extractedFiles.filter { $0.pathExtension == "jsonl" }.map { try String(contentsOf: $0, encoding: .utf8) }
+        #expect(logs.contains { $0.contains("active_task_count") })
         recorder.shutdown()
     }
 
@@ -260,8 +275,9 @@ struct DiagnosticRecorderTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         var config = DiagnosticConfiguration()
         config.maximumPendingBytes = 64 * 1_024
-        config.maximumFileBytes = 512
-        config.maximumTotalBytes = 2_048
+        // A self-contained resource sample with producer identity must fit.
+        config.maximumFileBytes = 1_024
+        config.maximumTotalBytes = 4_096
         config.rotationAge = 3_600
         let recorder = DiagnosticRecorder(testDirectory: directory, sampler: {
             ProcessResourceSnapshot(processStartNanoseconds: 1, userTimeNanoseconds: 1,
@@ -274,7 +290,16 @@ struct DiagnosticRecorderTests {
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]).filter { $0.pathExtension == "jsonl" }
         #expect(files.count > 1)
         let total = files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
-        #expect(total <= config.maximumTotalBytes + config.maximumFileBytes)
+        #expect(recorder.isEnabled)
+        #expect(total <= config.maximumTotalBytes)
+        for file in files {
+            let data = try Data(contentsOf: file)
+            #expect(data.count <= config.maximumFileBytes)
+            let first = try #require(data.split(separator: 10).first)
+            let event = try #require(JSONSerialization.jsonObject(with: Data(first)) as? [String: Any])
+            let fields = try #require(event["fields"] as? [String: Any])
+            #expect(fields["version"] != nil && fields["build"] != nil && fields["executableUUID"] != nil)
+        }
         recorder.shutdown()
     }
 
@@ -387,6 +412,57 @@ struct DiagnosticRecorderTests {
         let report = try DiagnosticReport.render(logURLs: [retained])
         #expect(report.contains("Weighted average app CPU: 1.00%"))
         #expect(report.contains("codex_working=true"))
+    }
+
+    @Test("idle cadence preserves attribution, privacy and the detailed override")
+    func adaptiveSampling() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let clock = Box()
+        let recorder = DiagnosticRecorder(testDirectory: directory, sampler: { try ProcessResourceSnapshot.read() },
+            wallClock: { clock.wall }, monotonicClock: { clock.mono })
+        defer { recorder.shutdown() }
+        func advance(_ seconds: UInt64) {
+            clock.mono += seconds * 1_000_000_000
+            clock.wall.addTimeInterval(TimeInterval(seconds))
+        }
+        recorder.updateContext([
+            "settings_visible": .bool(false), "codex_connected": .bool(true),
+            "codex_activity_available": .bool(true), "menu": .string("none"), "hovered": .string("none"),
+            "swipe.phase": .string("idle"), "status_signal_count": .int(0), "power_on_battery": .bool(true),
+            "power_low_power_mode": .bool(false), "effects_reduced": .bool(true), "hover_text_size_points": .double(13)
+        ])
+        recorder.record(.operation, fields: ["signal": .string("PRIVATE"), "power_on_battery": .string("PRIVATE"),
+            "account": .string("PRIVATE"), "trigger": .string("PRIVATE"), "activityReason": .string("PRIVATE"),
+            "status_signal_count": .string("PRIVATE"), "reason": .string("/Users/PRIVATE")])
+        for _ in 0..<7 { advance(2); recorder.sampleNowForTesting() }
+        #expect(recorder.isSamplingIdle)
+        advance(10)
+        recorder.sampleNowForTesting()
+        advance(8)
+        recorder.updateContext(["codex_working": .bool(true)])
+        recorder.flush()
+        #expect(!recorder.isSamplingIdle)
+        let events = try records(in: directory)
+        let samples = events.filter { $0["event"] as? String == "resourceSample" }.compactMap { $0["fields"] as? [String: Any] }
+        #expect(samples.last?["mixedState"] as? Bool == true)
+        #expect(samples.last?["idleSampling"] as? Bool == true)
+        #expect(!samples.contains { $0["sampleGap"] as? Bool == true })
+        #expect(samples.last?["power_on_battery"] as? Bool == true)
+        #expect(samples.last?["lowPower"] != nil)
+        let context = try #require(events.first { $0["event"] as? String == "context" }?["fields"] as? [String: Any])
+        #expect(context["power_low_power_mode"] as? Bool == false)
+        #expect(context["effects_reduced"] as? Bool == true)
+        #expect(context["hover_text_size_points"] as? Double == 13)
+        #expect(!String(describing: events).contains("PRIVATE"))
+        recorder.updateContext(["codex_working": .bool(false)])
+        for _ in 0..<7 { advance(2); recorder.sampleNowForTesting() }
+        #expect(recorder.isSamplingIdle)
+        advance(1)
+        recorder.setDetailedRecording(true)
+        recorder.flush()
+        for _ in 0..<8 { advance(2); recorder.sampleNowForTesting() }
+        #expect(!recorder.isSamplingIdle)
     }
 
     private func logURL(in directory: URL) throws -> URL {

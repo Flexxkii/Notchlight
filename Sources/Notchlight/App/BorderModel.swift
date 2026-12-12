@@ -135,6 +135,9 @@ final class BorderModel {
 
     var hasTarget: Bool { detectedNotchCount > 0 }
     var selectedUsage: CodexUsageValue? { codex.usage?.value(for: codexWindow) }
+    func supports(_ window: CodexUsageWindow) -> Bool {
+        window == .automatic || codex.usage?.value(for: window) != nil
+    }
     var selectedUsagePercentage: Double? { selectedUsage.map { codexUsageDisplay.percentage(for: $0) } }
     var visibleSignals: [StatusSignal] {
         signals.signals.filter { $0.isCodex ? attentionEnabled && codexLinked : customSignalsEnabled }
@@ -171,7 +174,7 @@ final class BorderModel {
                                      resetText: activeSignal.message, resetCaption: "Status signal")
         }
         return NotchHoverPresentation.make(isLinked: codexLinked, usage: selectedUsage,
-                                          isRefreshing: codex.isRefreshing, isStale: codex.usageError != nil,
+                                          isRefreshing: codex.isRefreshing, isStale: codex.usageIsStale,
                                           display: codexUsageDisplay)
     }
     var stripStyle: BorderStripStyle {
@@ -201,7 +204,7 @@ final class BorderModel {
         if codexLinked {
             guard let selectedUsage else { return codex.isRefreshing ? "Reading Codex usage…" : "Codex usage unavailable" }
             let summary = codexUsageDisplay.summary(for: selectedUsage)
-            if codex.usageError != nil { return "Last known usage: \(summary)" }
+            if codex.usageIsStale { return "Last known usage · \(summary)" }
             return "\(summary) · \(codex.isWorking ? "Codex working" : "Codex linked")"
         }
         if startPercentage == endPercentage { return "Line range is empty" }
@@ -409,10 +412,13 @@ final class BorderModel {
     private func apply() {
         diagnostics.updateContext([
             "codex_connected": .bool(codexLinked),
+            "codex_activity_sampled": .bool(codex.activity != nil),
             "codex_activity_available": .bool(codex.activity?.isAvailable == true),
             "codex_working": .bool(codex.isWorking),
-            "usage_available": .bool(codex.usage != nil),
-            "usage_stale": .bool(codex.usageError != nil),
+            "activityReason": .string(codex.activity?.unavailability?.rawValue ?? "none"),
+            "usage_available": .bool(selectedUsage != nil),
+            "usage_snapshot": .bool(codex.usage != nil),
+            "usage_stale": .bool(selectedUsage != nil && codex.usageIsStale),
             "active_task_count": .int(Int64(codex.activity?.activeTaskCount ?? 0)),
             "border_enabled": .bool(isEnabled),
             "border_effective_enabled": .bool(effectiveIsEnabled),

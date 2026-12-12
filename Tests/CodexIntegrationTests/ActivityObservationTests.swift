@@ -34,6 +34,55 @@ struct ActivityObservationTests {
         #expect(await f.desktop.calls == 1)
     }
 
+    @Test("an unreadable session does not hide a different confirmed task and can recover")
+    func unreadableRecovery() async throws {
+        let f = try Fixture(count: 2)
+        defer { f.close() }
+        try await f.start()
+        try FileManager.default.removeItem(at: f.file())
+        try FileManager.default.createDirectory(at: f.file(), withIntermediateDirectories: false)
+        f.emit()
+        try await wait { f.values.last?.unavailability == .unreadableFile }
+        #expect(try f.reads().last?["activityReason"] as? String == "unreadableFile")
+        try f.append("task_started", index: 1)
+        f.emit(index: 1)
+        try await wait { f.values.last?.isWorking == true }
+        try f.append("task_complete", index: 1)
+        f.emit(index: 1)
+        try await wait { f.values.last?.unavailability == .unreadableFile }
+        try FileManager.default.removeItem(at: f.file())
+        try Fixture.event("task_complete").write(to: f.file())
+        f.watcher.emit(.init(directoryHint: true))
+        try await wait { f.values.last?.isAvailable == true }
+        #expect(try f.reads().last?["catalogSkipped"] as? Bool == false)
+        #expect(f.values.last?.isWorking == false)
+    }
+
+    @Test("only redundant directory hints skip a catalog query")
+    func directoryHints() async throws {
+        let f = try Fixture()
+        defer { f.close() }
+        try f.append("task_started")
+        try await f.start()
+        #expect(try f.reads().last?["catalogAdded"] as? Int == 1)
+        for _ in 0..<12 { f.watcher.emit(.init(directoryHint: true)) }
+        try await wait { (try? f.reads().count) == 2 }
+        #expect(try f.reads().last?["catalogSkipped"] as? Bool == true)
+        #expect(try f.reads().last?["trigger"] as? String == "directory")
+        #expect(try f.reads(operation: "databaseQuery").count == 1)
+        #expect(f.values.last?.isWorking == true)
+        f.watcher.emit(.init(directoryHint: true))
+        f.watcher.emit(.init(catalog: true))
+        try await wait { (try? f.reads(operation: "databaseQuery").count) == 2 }
+        try f.sql("UPDATE threads SET archived=1")
+        f.watcher.emit(.init(directoryHint: true))
+        try await wait { f.values.last?.isWorking == false }
+        #expect(try f.reads().last?["catalogRemoved"] as? Int == 1)
+        #expect(try f.reads(operation: "databaseQuery").count == 3)
+        f.watcher.emit(.init(reconcile: true))
+        try await wait { (try? f.reads(operation: "databaseQuery").count) == 4 }
+    }
+
     @Test("an unchanged catalog skips missing sessions until a file arrives")
     func missingCatalogEntries() async throws {
         let f = try Fixture()
@@ -310,6 +359,7 @@ struct ActivityObservationTests {
         #expect(f.values.last?.isAvailable == true)
         #expect(try f.reads().last?["outcome"] as? String == "success")
         #expect(try f.reads().last?["databaseAvailable"] as? Bool == false)
+        #expect(try f.reads().last?["cachedCatalog"] as? Bool == true)
         try f.append("task_complete"); f.emit()
         try await wait { f.values.last?.isWorking == false }
         #expect(f.values.last?.isAvailable == true)
@@ -464,6 +514,7 @@ struct ActivityObservationTests {
         #expect(!FileManager.default.fileExists(atPath: url.path + "-wal"))
         try await f.start()
         #expect(f.values.last?.isAvailable == false)
+        #expect(f.values.last?.unavailability == .catalogUnavailable)
         #expect(try f.reads(operation: "databaseQuery").last?["errorCategory"] as? String == "walUnavailable")
         #expect(try Data(contentsOf: url) == baseline)
         #expect(!FileManager.default.fileExists(atPath: url.path + "-wal"))
@@ -729,7 +780,7 @@ private final class Fixture {
         let desktop = desktop
         let reader = CodexActivityReader(diagnostics: recorder, codexHome: root, desktopLaunchDateProvider: { await desktop.read() })
         observation = CodexActivityObservation(reader: reader, diagnostics: recorder,
-            watcher: native ? ActivityFileWatcher(root: root) : watcher, timing: timing, observeSystem: false)
+            watcher: native ? ActivityFileWatcher(root: root, diagnostics: recorder) : watcher, timing: timing, observeSystem: false)
         try sql("CREATE TABLE threads (rollout_path TEXT, archived INTEGER, updated_at INTEGER)")
         for index in 0..<count {
             try Self.event("task_complete").write(to: file(index))

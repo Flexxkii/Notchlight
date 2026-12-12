@@ -51,6 +51,47 @@ struct DiagnosticReportTests {
         #expect(report.contains("No complete operation intervals"))
     }
 
+    @Test("outcomes, cache recoveries and elapsed episodes are independent")
+    func outcomesAndEpisodes() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var events: [String] = []
+        func add(_ event: String, _ fields: [String: Any]) {
+            events.append(line(session: "A", sequence: events.count + 1, mono: events.count * 1_000_000_000,
+                               event: event, fields: fields))
+        }
+        add("context", ["codex_connected": true, "codex_activity_available": false, "codex_activity_sampled": false])
+        add("context", ["codex_activity_sampled": true])
+        add("context", ["codex_activity_available": false])
+        add("context", ["codex_activity_available": true])
+        add("context", ["system_sleeping": true])
+        add("resourceSample", ["baseline": "clockDiscontinuity"])
+        add("lifecycle", ["phase": "baselineReset"])
+        add("context", ["system_sleeping": false, "codex_activity_available": false])
+        for outcome in ["success", "failed", "unavailable", "timedOut", "cancelled"] {
+            add("operation", ["phase": "begin", "operation": "activityRead"])
+            if outcome == "success" {
+                add("operation", ["phase": "begin", "operation": "databaseQuery"])
+                add("operation", ["phase": "end", "operation": "databaseQuery", "errorCategory": "walUnavailable",
+                                  "outcome": "unavailable"])
+            }
+            add("operation", ["phase": "end", "operation": "activityRead", "outcome": outcome,
+                              "cachedCatalog": true, "trigger": "session"])
+        }
+        add("operation", ["phase": "begin", "operation": "databaseQuery"])
+        add("operation", ["phase": "end", "operation": "databaseQuery", "outcome": "success"])
+        add("operation", ["operation": "widgetReload", "reason": "renewal"])
+        try write(lines: events, to: file)
+        let text = try DiagnosticReport.render(logURLs: [file])
+        #expect(text.contains("5 calls, 1 success, 1 failed, 1 unavailable, 1 timed out, 1 cancelled"))
+        #expect(text.contains("episodes recovered 1, 2.000 s total, 2.000 s longest, incomplete 1"))
+        #expect(text.contains("baseline resets 1"))
+        #expect(text.contains("Clock discontinuities 1, including 1 during sleep"))
+        #expect(text.contains("Missing WAL queries 1, successful reads using cache 1, catalog gaps recovered 1"))
+        #expect(text.contains("widgetReload · renewal 1"))
+        #expect(text.contains("Activity trigger · session 5"))
+    }
+
     private func line(session: String, sequence: Int, mono: Int, event: String, fields: [String: Any]) -> String {
         let object: [String: Any] = ["sessionUUID": session, "sequence": sequence, "wallTime": "2026-01-01T00:00:00Z", "monotonicNanoseconds": mono, "event": event, "fields": fields]
         let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])

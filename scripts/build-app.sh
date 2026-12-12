@@ -29,7 +29,12 @@ if [[ -z "${NOTCHLIGHT_SIGNING_IDENTITY:-}" || "${NOTCHLIGHT_SIGNING_IDENTITY:-}
 fi
 
 cd "$PROJECT_DIR"
-"${SCRIPT_DIR}/sync-legal.sh" --check
+python3 scripts/verify-release.py
+# Local development also works in a source archive or with uncommitted changes.
+source_revision=""
+if git rev-parse --verify HEAD >/dev/null 2>&1 && [[ -z "$(git status --porcelain --untracked-files=normal)" ]]; then
+    source_revision=$(git rev-parse HEAD)
+fi
 mkdir -p "$BUILD_DIR"
 STAGING_DIR=$(mktemp -d "${BUILD_DIR}/.notchlight-stage.XXXXXX")
 trap 'rm -rf "$STAGING_DIR"' EXIT
@@ -86,6 +91,9 @@ done
 codesign --force --options runtime --timestamp --sign "$NOTCHLIGHT_SIGNING_IDENTITY" "$SPARKLE_FRAMEWORK"
 codesign --force --options runtime --timestamp --sign "$NOTCHLIGHT_SIGNING_IDENTITY" "${CONTENTS_DIR}/Helpers/notchlight"
 cp "${PROJECT_DIR}/Resources/Info.plist" "${CONTENTS_DIR}/Info.plist"
+if [[ -n "$source_revision" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :NotchlightSourceRevision string $source_revision" "$CONTENTS_DIR/Info.plist"
+fi
 /usr/libexec/PlistBuddy -c "Merge '${ICON_INFO_PLIST}'" "${CONTENTS_DIR}/Info.plist"
 cp -R "${ICON_BUILD_DIR}/." "$RESOURCES_DIR/"
 cp -R "${PRODUCTS_DIR}/Notchlight_Notchlight.bundle" "$RESOURCES_DIR/"

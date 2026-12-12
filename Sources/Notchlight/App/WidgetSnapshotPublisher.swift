@@ -24,7 +24,7 @@ final class WidgetSnapshotPublisher {
         let connection: WidgetConnection
         if !linked { connection = .disconnected }
         else if monitor.usageFailure == .signInRequired { connection = .signInRequired }
-        else if monitor.usage != nil { connection = monitor.usageError == nil ? .connected : .stale }
+        else if monitor.usage != nil { connection = monitor.usageIsStale ? .stale : .connected }
         else if monitor.usageError != nil { connection = .unavailable }
         else { connection = .loading }
         let activity = monitor.widgetActivity
@@ -48,13 +48,42 @@ final class WidgetSnapshotPublisher {
     func flush() async { await pending?.value }
 }
 
+enum WidgetReloadReason: String {
+    case connection, allowance, selection, activity, renewal
+
+    static func change(from prior: WidgetSnapshot?, to snapshot: WidgetSnapshot) -> Self? {
+        if prior?.connection != snapshot.connection { return .connection }
+        if prior?.allowances != snapshot.allowances { return .allowance }
+        if prior?.selectedWindow != snapshot.selectedWindow { return .selection }
+        if prior?.activity != snapshot.activity { return .activity }
+        return nil
+    }
+
+    static func renewal(from prior: WidgetSnapshot?, to snapshot: WidgetSnapshot) -> Self? {
+        guard let prior, snapshot.state(at: snapshot.writtenAt) == .connected else { return nil }
+        let now = snapshot.writtenAt
+        // Renew only if the new snapshot extends the timeline. Leave one
+        // idle refresh (five minutes) of headroom before usage expires.
+        if let sample = snapshot.sampledAt, sample > (prior.sampledAt ?? .distantPast),
+           now.timeIntervalSince(prior.sampledAt ?? .distantPast) >= WidgetSnapshot.usageLifetime - UsageRefreshPolicy.idleInterval {
+            return .renewal
+        }
+        if snapshot.currentActivity(at: now) != .unavailable,
+           let sample = snapshot.activitySampledAt, sample > (prior.activitySampledAt ?? .distantPast),
+           now.timeIntervalSince(prior.activitySampledAt ?? .distantPast) >= WidgetSnapshot.activityLifetime - UsageRefreshPolicy.activeInterval {
+            return .renewal
+        }
+        return nil
+    }
+}
+
 private actor WidgetSnapshotWriter {
     var store: WidgetSnapshotStore?
     let resolveAppGroup: Bool
     var resolvedStore = false
     let diagnostics: DiagnosticRecorder
     var previous: WidgetSnapshot?
-    var lastReload: Date = .distantPast
+    var lastReload: WidgetSnapshot?
 
     init(store: WidgetSnapshotStore?, diagnostics: DiagnosticRecorder, resolveAppGroup: Bool = false) {
         self.store = store
@@ -68,20 +97,18 @@ private actor WidgetSnapshotWriter {
             resolvedStore = true
         }
         guard let store else { return false }
-        let meaningfulChange = previous?.connection != snapshot.connection
-            || previous?.allowances != snapshot.allowances
-            || previous?.selectedWindow != snapshot.selectedWindow
-            || previous?.activity != snapshot.activity
-        guard meaningfulChange || previous?.sampledAt != snapshot.sampledAt
+        let change = WidgetReloadReason.change(from: previous, to: snapshot)
+        let reload = change ?? WidgetReloadReason.renewal(from: lastReload, to: snapshot)
+        guard reload != nil || previous?.sampledAt != snapshot.sampledAt
                 || snapshot.writtenAt.timeIntervalSince(previous?.writtenAt ?? .distantPast) >= 60 else { return false }
         do { try store.write(snapshot) } catch {
             diagnostics.record(.failure, fields: ["operation": .string("widgetSnapshot"), "category": .string("storage")])
             return false
         }
         previous = snapshot
-        // Renew expiry timelines without a reload request on every activity sample.
-        guard meaningfulChange || snapshot.writtenAt.timeIntervalSince(lastReload) >= 240 else { return false }
-        lastReload = snapshot.writtenAt
+        guard let reload else { return false }
+        diagnostics.record(.operation, fields: ["operation": .string("widgetReload"), "reason": .string(reload.rawValue)])
+        lastReload = snapshot
         return true
     }
 }

@@ -13,7 +13,7 @@ struct NotchHoverPresentationTests {
         let content = NotchHoverPresentation.make(isLinked: true, usage: usage,
                                                 isRefreshing: false, isStale: isStale, display: .remaining)
         #expect(content.usageText == "57% remaining")
-        #expect(content.usageCaption == "5-hour usage")
+        #expect(content.usageCaption == (isStale ? "Last known · 5-hour" : "5-hour usage"))
         #expect(content.resetCaption == (isStale ? "Last known reset" : "Resets"))
         #expect(content.resetText != "Unavailable")
     }

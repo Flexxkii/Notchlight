@@ -6,6 +6,10 @@ import Diagnostics
 import AppKit
 #endif
 
+public enum ActivityUnavailability: String, Sendable {
+    case unresolvedLifecycle, expiredHeartbeat, unreadableFile, catalogUnavailable
+}
+
 public struct CodexActivitySnapshot: Sendable, Equatable {
     public let isWorking: Bool
     public let activeTaskCount: Int
@@ -13,12 +17,16 @@ public struct CodexActivitySnapshot: Sendable, Equatable {
     public let detail: String
     public let sampledAt: Date
 
-    public init(isWorking: Bool, activeTaskCount: Int, isAvailable: Bool, detail: String, sampledAt: Date) {
+    public let unavailability: ActivityUnavailability?
+
+    public init(isWorking: Bool, activeTaskCount: Int, isAvailable: Bool, detail: String, sampledAt: Date,
+                unavailability: ActivityUnavailability? = nil) {
         self.isWorking = isWorking
         self.activeTaskCount = activeTaskCount
         self.isAvailable = isAvailable
         self.detail = detail
         self.sampledAt = sampledAt
+        self.unavailability = isAvailable ? nil : unavailability
     }
 }
 
@@ -33,6 +41,7 @@ public actor CodexActivityReader {
     private var sessionDirectories: Set<String> = []
     private var desktopLaunchDate: Date?
     private var sourceAvailable = false
+    private var catalogStamp: CatalogStamp?
     private var catalogAvailable = false
     private var catalogWaitingForWAL = false
     private var catalogWatchPaths: Set<String> = []
@@ -81,7 +90,7 @@ public actor CodexActivityReader {
 
     /// Runs entirely on the reader actor; no suspension can interleave cache mutations.
     func refresh(paths: Set<String>?, refreshCatalog: Bool, launchDate: Date?,
-                 reason: String, now: Date = Date()) -> ActivityRefresh {
+                 reason: String, now: Date = Date(), trigger: String = "initial") -> ActivityRefresh {
         sampledBytesRead = 0
         sampledChangedFiles = 0
         sampledMetadataChecks = 0
@@ -90,9 +99,18 @@ public actor CodexActivityReader {
         sampledParseFailures = 0
         let interval = diagnostics.beginInterval(.activityRead)
         var outcome: DiagnosticOutcome = .success
+        var unavailability: ActivityUnavailability?
+        var added = 0, removed = 0
+        var skipped = false
         defer {
             diagnostics.endInterval(interval, outcome: outcome, fields: [
                 "reason": .string(reason),
+                "activityReason": .string(unavailability?.rawValue ?? "none"),
+                "trigger": .string(trigger),
+                "catalogSkipped": .bool(skipped),
+                "catalogAdded": .int(Int64(added)),
+                "catalogRemoved": .int(Int64(removed)),
+                "cachedCatalog": .bool(!catalogAvailable && catalogWaitingForWAL && !catalogWatchPaths.isEmpty),
                 "rolloutPaths": .int(Int64(rolloutPaths.count)),
                 "cachedFiles": .int(Int64(filesByPath.count)),
                 "metadataChecks": .int(Int64(sampledMetadataChecks)),
@@ -125,11 +143,26 @@ public actor CodexActivityReader {
             let discovery = diagnostics.beginInterval(.databaseDiscovery)
             let dbURL = latestStateDatabase()
             diagnostics.endInterval(discovery, outcome: dbURL == nil ? .unavailable : .success)
+            // Capture before the query. A concurrent write can therefore only
+            // cause an extra query on the next hint, never mask a new change.
+            let stamp = dbURL.flatMap(CatalogStamp.init)
+            if trigger == "directory", paths?.isEmpty == true, catalogAvailable,
+               let stamp, stamp == catalogStamp, unreadablePaths.isEmpty {
+                skipped = true
+                let result = reclassify(now: now)
+                unavailability = result.snapshot.unavailability
+                outcome = result.snapshot.isAvailable ? .success : .unavailable
+                return result
+            }
             if let dbURL, let catalog = queryRolloutPaths(from: dbURL) {
+                catalogStamp = stamp
                 let allowed = Set(catalog.map(\.path))
                 // Revisit new and previously unreadable entries. Absent files
                 // are discovered by session/directory events or the safety scan.
-                selected.formUnion(recoveringCatalog ? allowed : allowed.subtracting(rolloutPaths))
+                let newPaths = allowed.subtracting(rolloutPaths)
+                added = newPaths.count
+                removed = rolloutPaths.count + added - allowed.count
+                selected.formUnion(recoveringCatalog ? allowed : newPaths)
                 rolloutPaths = allowed
                 sessionDirectories = Set(catalog.map { $0.deletingLastPathComponent().path })
                 catalogWatchPaths = [dbURL.path, dbURL.path + "-wal"]
@@ -145,6 +178,7 @@ public actor CodexActivityReader {
                 guard catalogWaitingForWAL, let dbURL, catalogWatchPaths.contains(dbURL.path) else {
                     clearCatalog()
                     outcome = .unavailable
+                    unavailability = .catalogUnavailable
                     sourceAvailable = false
                     let catalogs: Set<String> = dbURL.map { [$0.path, $0.path + "-wal"] } ?? []
                     return ActivityRefresh(snapshot: unavailable(at: now), catalogUnavailable: true,
@@ -186,6 +220,7 @@ public actor CodexActivityReader {
         sourceAvailable = catalogAvailable || catalogWaitingForWAL
         if !sourceAvailable { outcome = .unavailable }
         let result = reclassify(now: now)
+        unavailability = result.snapshot.unavailability
         outcome = result.snapshot.isAvailable ? .success : .unavailable
         return ActivityRefresh(snapshot: result.snapshot, nextExpiry: result.nextExpiry,
             catalogNeeded: unknownPath && !needsCatalog,
@@ -196,6 +231,7 @@ public actor CodexActivityReader {
     }
 
     private func clearCatalog() {
+        catalogStamp = nil
         rolloutPaths.removeAll()
         sessionDirectories.removeAll()
         filesByPath.removeAll()
@@ -209,7 +245,7 @@ public actor CodexActivityReader {
         guard desktopLaunchDate != nil else { return ActivityRefresh(snapshot: idle(at: now)) }
         let states = Array(filesByPath.values)
         var snapshot = CodexActivityClassifier.snapshot(states: states, sampledAt: now, sourceAvailable: sourceAvailable)
-        if !unreadablePaths.isEmpty && !snapshot.isWorking { snapshot = unavailable(at: now) }
+        if !unreadablePaths.isEmpty && !snapshot.isWorking { snapshot = unavailable(at: now, reason: .unreadableFile) }
         let deadlines = states.compactMap { state -> Date? in
             if state.modifiedAt > now { return state.modifiedAt }
             switch state.lifecycle {
@@ -223,6 +259,47 @@ public actor CodexActivityReader {
             }
         }.filter { $0 > now }
         return ActivityRefresh(snapshot: snapshot, nextExpiry: sourceAvailable ? deadlines.min() : nil)
+    }
+
+    /// Only a root-directory hint may use this shortcut. Any error except
+    /// an absent optional WAL disables it. Nothing here is written to logs.
+    private struct CatalogStamp: Equatable {
+        private struct Stamp: Equatable {
+            let device: dev_t
+            let inode: ino_t
+            let size: off_t
+            let modified, changed: timespec
+
+            init(_ value: stat) {
+                device = value.st_dev
+                inode = value.st_ino
+                size = value.st_size
+                modified = value.st_mtimespec
+                changed = value.st_ctimespec
+            }
+            static func == (lhs: Self, rhs: Self) -> Bool {
+                lhs.device == rhs.device && lhs.inode == rhs.inode && lhs.size == rhs.size &&
+                lhs.modified.tv_sec == rhs.modified.tv_sec && lhs.modified.tv_nsec == rhs.modified.tv_nsec &&
+                lhs.changed.tv_sec == rhs.changed.tv_sec && lhs.changed.tv_nsec == rhs.changed.tv_nsec
+            }
+        }
+        let path: String
+        private let database: Stamp
+        private let wal: Stamp?
+
+        init?(_ url: URL) {
+            path = url.path
+            var value = stat()
+            guard stat(path, &value) == 0, value.st_mode & S_IFMT == S_IFREG else { return nil }
+            database = Stamp(value)
+            if stat(path + "-wal", &value) == 0 {
+                guard value.st_mode & S_IFMT == S_IFREG else { return nil }
+                wal = Stamp(value)
+            } else {
+                guard errno == ENOENT else { return nil }
+                wal = nil
+            }
+        }
     }
 
     private func latestStateDatabase() -> URL? {
@@ -406,8 +483,9 @@ public actor CodexActivityReader {
         return data
     }
 
-    private func unavailable(at date: Date) -> CodexActivitySnapshot {
-        CodexActivitySnapshot(isWorking: false, activeTaskCount: 0, isAvailable: false, detail: "Codex activity unavailable", sampledAt: date)
+    private func unavailable(at date: Date, reason: ActivityUnavailability = .catalogUnavailable) -> CodexActivitySnapshot {
+        CodexActivitySnapshot(isWorking: false, activeTaskCount: 0, isAvailable: false,
+                              detail: "Codex activity unavailable", sampledAt: date, unavailability: reason)
     }
 
     private func idle(at date: Date) -> CodexActivitySnapshot {
@@ -568,29 +646,33 @@ enum CodexActivityClassifier {
 
     static func snapshot(states: [ActivityFileState], sampledAt: Date, sourceAvailable: Bool) -> CodexActivitySnapshot {
         guard sourceAvailable else {
-            return CodexActivitySnapshot(isWorking: false, activeTaskCount: 0, isAvailable: false, detail: "Codex activity unavailable", sampledAt: sampledAt)
+            return CodexActivitySnapshot(isWorking: false, activeTaskCount: 0, isAvailable: false,
+                                         detail: "Codex activity unavailable", sampledAt: sampledAt, unavailability: .catalogUnavailable)
         }
         var active = 0
-        var uncertain = false
+        var uncertain: ActivityUnavailability?
         for state in states {
             let age = sampledAt.timeIntervalSince(state.modifiedAt)
             guard age >= 0 else { continue }
             switch state.lifecycle {
             case .active:
                 guard let latestEvent = [state.lastLifecycleAt, state.lastHeartbeatAt].compactMap({ $0 }).max() else {
-                    uncertain = true
+                    uncertain = uncertain ?? .unresolvedLifecycle
                     continue
                 }
                 let eventAge = sampledAt.timeIntervalSince(latestEvent)
-                if eventAge >= 0, eventAge <= freshness { active += 1 } else { uncertain = true }
+                if eventAge >= 0, eventAge <= freshness { active += 1 }
+                else if eventAge > freshness { uncertain = .expiredHeartbeat }
+                else { uncertain = uncertain ?? .unresolvedLifecycle }
             case .unknown:
-                if age <= freshness { uncertain = true }
+                if age <= freshness { uncertain = uncertain ?? .unresolvedLifecycle }
             case .idle:
                 break
             }
         }
-        if uncertain && active == 0 {
-            return CodexActivitySnapshot(isWorking: false, activeTaskCount: 0, isAvailable: false, detail: "Codex activity unavailable", sampledAt: sampledAt)
+        if let uncertain, active == 0 {
+            return CodexActivitySnapshot(isWorking: false, activeTaskCount: 0, isAvailable: false,
+                                         detail: "Codex activity unavailable", sampledAt: sampledAt, unavailability: uncertain)
         }
         if active > 0 {
             let noun = active == 1 ? "task" : "tasks"

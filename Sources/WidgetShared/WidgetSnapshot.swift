@@ -1,5 +1,19 @@
 import Foundation
 
+/// One account read supplies all windows. The first reset invalidates that read.
+public enum UsageFreshness {
+    public static let lifetime: TimeInterval = 15 * 60
+
+    public static func deadline(sampledAt: Date, firstReset: Date?) -> Date {
+        min(sampledAt.addingTimeInterval(lifetime), firstReset ?? .distantFuture)
+    }
+
+    public static func isCurrent(sampledAt: Date?, firstReset: Date?, at date: Date) -> Bool {
+        guard let sampledAt, date.timeIntervalSince(sampledAt) >= -30 else { return false }
+        return date < deadline(sampledAt: sampledAt, firstReset: firstReset)
+    }
+}
+
 public enum WidgetConnection: String, Codable, Sendable {
     case connected, disconnected, signInRequired, loading, unavailable, stale
 }
@@ -20,7 +34,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     public static let currentVersion = 1
     public static let kind = "com.teodor.Notchlight.usage"
     public static let settingsURL = URL(string: "notchlight://usage")!
-    public static let usageLifetime: TimeInterval = 15 * 60
+    public static let usageLifetime = UsageFreshness.lifetime
     public static let activityLifetime: TimeInterval = 5 * 60
 
     public var version: Int = currentVersion
@@ -54,8 +68,8 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         case .unavailable: return .unavailable
         case .connected, .stale:
             guard !validAllowances.isEmpty else { return .unavailable }
-            if connection == .stale || !Self.isFresh(sampledAt, at: date, lifetime: Self.usageLifetime)
-                || validAllowances.contains(where: { $0.resetsAt.map { $0 <= date } == true }) {
+            if connection == .stale || !UsageFreshness.isCurrent(sampledAt: sampledAt,
+                firstReset: validAllowances.compactMap(\.resetsAt).min(), at: date) {
                 return .stale
             }
             return .connected

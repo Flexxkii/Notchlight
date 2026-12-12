@@ -44,6 +44,7 @@ struct CodexActivityTests {
         #expect(snapshot.activeTaskCount == 0)
         #expect(!snapshot.isAvailable)
         #expect(snapshot.detail == "Codex activity unavailable")
+        #expect(snapshot.unavailability == .expiredHeartbeat)
     }
 
     @Test("touching a stale log without a lifecycle event does not revive it")
@@ -86,6 +87,11 @@ struct CodexActivityTests {
         #expect(result.parsedRecords == 1)
         #expect(result.parseFailures == 0)
         #expect(state.lifecycle == .unknown)
+        let resultOnly = CodexActivityClassifier.snapshot(states: [state], sampledAt: now, sourceAvailable: true)
+        #expect(resultOnly.unavailability == .unresolvedLifecycle)
+        let other = self.state(lifecycle: .active, age: 2)
+        let active = CodexActivityClassifier.snapshot(states: [state, other], sampledAt: now, sourceAvailable: true)
+        #expect(active.unavailability == nil && active.isWorking && active.activeTaskCount == 1)
     }
 
     @Test("discarded oversized partial records resume at the next line boundary")

@@ -10,7 +10,16 @@ struct CodexConnectionView: View {
             if signal.isCodex { return signal.message }
             return model.codex.isWorking ? "Codex is working · custom signal active" : "Custom signal active"
         }
-        guard model.codex.activity?.isAvailable == true else { return "Activity unavailable" }
+        guard let activity = model.codex.activity else { return "Checking Codex activity…" }
+        if !activity.isAvailable {
+            switch activity.unavailability {
+            case .unresolvedLifecycle: return "Waiting for a task start or completion."
+            case .expiredHeartbeat: return "No recent task update. Waiting for new activity."
+            case .unreadableFile: return "A local session could not be read. Retrying automatically."
+            case .catalogUnavailable: return "The local task list is unavailable. Retrying automatically."
+            case nil: return "Activity unavailable"
+            }
+        }
         guard model.codex.isWorking else { return "Codex is idle" }
         return model.effectsReduced ? "Codex is working · reduced effects" : "Codex is working"
     }
@@ -36,11 +45,17 @@ struct CodexConnectionView: View {
                 if model.codexLinked {
                     HStack(alignment: .firstTextBaseline) {
                         if let usage = model.selectedUsage {
-                            Text(model.codexUsageDisplay.formattedPercentage(for: usage))
-                                .font(.title2.weight(.semibold).monospacedDigit())
-                            Text("\(usage.title.lowercased()) \(model.codexUsageDisplay.description)")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                Text(model.codexUsageDisplay.formattedPercentage(for: usage))
+                                    .font(.title2.weight(.semibold).monospacedDigit())
+                                Text("\(model.codexUsageDisplay.description) · \(usage.title) limit")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(model.codex.usageIsStale
+                                ? "Last known \(usage.title) usage, \(model.codexUsageDisplay.summary(for: usage))"
+                                : "\(usage.title) usage, \(model.codexUsageDisplay.summary(for: usage))")
                         } else {
                             Text(model.codex.isRefreshing ? "Reading usage…" : "Usage unavailable")
                                 .font(.subheadline)
@@ -55,10 +70,27 @@ struct CodexConnectionView: View {
                             .help("Refresh Codex usage")
                     }
 
-                    Picker("Usage window", selection: $model.codexWindow) {
+                    Picker("Usage window", selection: Binding(
+                        get: { model.codexWindow },
+                        set: { if model.supports($0) { model.codexWindow = $0 } }
+                    )) {
                         ForEach(CodexUsageWindow.allCases) { window in
-                            Text(window.title).tag(window)
+                            Text(model.supports(window) ? window.title : "\(window.title) (unavailable)")
+                                .tag(window)
+                                .disabled(!model.supports(window))
                         }
+                    }
+                    .accessibilityIdentifier("codexWindowPicker")
+                    if !model.supports(model.codexWindow) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Codex isn’t reporting your saved window. Automatic follows the first available limit.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button("Use Automatic") { model.codexWindow = .automatic }
+                                .accessibilityIdentifier("useAutomaticWindow")
+                        }
+                    } else if model.codex.usage != nil && !model.supports(.monthly) {
+                        Text("Choose a limit reported by Codex. Monthly requires a calendar-month limit.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
 
                     Picker("Usage display", selection: $model.codexUsageDisplay) {
@@ -83,20 +115,16 @@ struct CodexConnectionView: View {
                         Text(model.selectedUsage == nil ? error : "Showing last known usage. \(error)")
                             .font(.caption)
                             .foregroundStyle(.orange)
+                    } else if model.codex.usageIsStale && model.selectedUsage != nil {
+                        Label("Last known usage. Waiting for an updated reading.", systemImage: "clock")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     } else if let reset = model.selectedUsage?.resetsAt {
                         (Text("Resets ") + Text(reset, style: .relative))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                    } else if model.codex.usage != nil && model.selectedUsage == nil {
-                        Text(model.codexWindow == .automatic
-                             ? "Codex isn’t reporting usage limits for this account."
-                             : "Codex isn’t reporting this window. Choose Automatic to use an available limit.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if let activity = model.codex.activity, !activity.isAvailable {
-                        Text(activity.detail)
+                    } else if model.codex.usage?.windows.isEmpty == true {
+                        Text("Codex isn’t reporting usage limits for this account.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

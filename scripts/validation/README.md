@@ -116,3 +116,41 @@ recreates the WAL and appends a task-start event with both writers held open.
 It checks that cached activity stayed available and reports recovery latency.
 Diagnostics are enabled only in this scenario. The fixture changes no user
 preferences or Codex data and removes its own temporary files on exit.
+
+## Idle diagnostics and release checks
+
+Build the idle fixture with the release Diagnostics module. The first pair
+compares 61 seconds of stable idle on the same binary. The second injects a
+short memory spike and observes the files at a simulated interruption, before
+the normal shutdown flush. Compare JSONL bytes, sampled peaks, marker
+persistence, gaps, CPU time, interrupt wakeups and disk writes.
+
+```sh
+swift build -c release
+products=$(swift build -c release --show-bin-path)
+if test -d "$products/Modules"; then
+    swiftc -O -parse-as-library -I "$products/Modules" scripts/validation/DiagnosticsIdleHarness.swift "$products"/Diagnostics.build/*.o -o build/diagnostics-idle
+else
+    swiftc -O -parse-as-library -I "$products" scripts/validation/DiagnosticsIdleHarness.swift "$products/Diagnostics.o" -o build/diagnostics-idle
+fi
+build/diagnostics-idle --detailed
+build/diagnostics-idle --adaptive
+build/diagnostics-idle --detailed --interruption
+build/diagnostics-idle --adaptive --interruption
+```
+
+Use `build/activity-events --catalog-noise 1` with the activity fixture above
+to create unrelated directory notifications for twelve seconds. Compare
+`catalogQueries` and the separate held-open burst latencies across builds.
+
+The pull request job on macOS 26 runs the Swift tests and unsigned checks.
+For runtime coverage, use a packaged build on each available test Mac.
+
+| System | Check | Expected behavior |
+| --- | --- | --- |
+| macOS 14.0–14.3 | Start disconnected, change the manual range, pause and resume. Try the optional reader with a test account. | Manual controls work. The reader explains the 14.4 requirement and starts no helper. |
+| macOS 14.4 or newer | Use the signed Codex CLI with a test account, then refresh, disconnect and reconnect. | Usage updates, the manual range returns on disconnect, and reconnect starts a new reading. |
+| macOS 26 | Repeat both paths, open Settings and inspect the widget. | A disabled border stays static. A reset leaves last known usage until the next current reading. |
+
+Record the OS version, package identity and checks actually performed.
+A deployment target check alone does not establish runtime compatibility.

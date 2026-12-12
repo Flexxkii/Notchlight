@@ -8,6 +8,9 @@ The master **Show border** switch always wins. An active signal can appear while
 
 ## Codex attention
 
+First turn on **Connect to Codex** in Settings. Disconnecting stops attention alerts.
+Custom local signals work independently of the connection.
+
 In **Settings → Status signals**, enable **Show when Codex needs attention** and
 choose **Set Up Codex Hooks…** from the packaged app in its permanent location.
 The installer merges Notchlight's entries into `$CODEX_HOME/hooks.json` (or

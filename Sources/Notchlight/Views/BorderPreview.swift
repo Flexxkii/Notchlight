@@ -13,7 +13,8 @@ struct BorderPreview: View {
             guard let usage = model.selectedUsage else {
                 return model.codex.isRefreshing ? "Reading Codex usage…" : "Usage unavailable"
             }
-            return "\(model.codexUsageDisplay.formattedPercentage(for: usage)) \(usage.title.lowercased()) \(model.codexUsageDisplay.description)"
+            let value = "\(usage.title) · \(model.codexUsageDisplay.summary(for: usage))"
+            return showsLastKnownUsage ? "Last known · \(value)" : value
         }
         return "Meet your Mac’s new outline."
     }
@@ -24,7 +25,6 @@ struct BorderPreview: View {
         if !model.effectiveIsEnabled { return "WAITING FOR CODEX ACTIVITY" }
         if model.effectsReduced { return "BATTERY-AWARE EFFECTS · STATIC BORDER" }
         if model.codexLinked {
-            if showsLastKnownUsage { return "LAST KNOWN USAGE" }
             if model.codex.isWorking { return "CODEX IS WORKING" }
             return "CODEX USAGE"
         }
@@ -38,13 +38,13 @@ struct BorderPreview: View {
     }
 
     private var showsLastKnownUsage: Bool {
-        model.codex.usageError != nil && model.selectedUsage != nil
+        model.codex.usageIsStale && model.selectedUsage != nil
     }
 
     private var accessibilityStatus: String {
         if let signal = model.activeSignal { return "\(signal.state.title), \(signal.message)" }
         guard model.codexLinked else { return "" }
-        return showsLastKnownUsage ? "Last known usage, \(previewTitle)" : previewTitle
+        return previewTitle
     }
 
     var body: some View {
