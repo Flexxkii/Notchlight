@@ -82,8 +82,10 @@ widget without adding another polling loop or invalidating the overlay for
 unchanged activity. Unchanged snapshot writes are coalesced to at most once per
 minute; successful new usage samples and meaningful state/value changes persist
 immediately. Host reload requests target only Notchlight's widget kind, following
-meaningful changes or after four minutes to renew expiry information. The
-provider requests a reload after 15 minutes and includes precomputed activity,
+meaningful changes. Fresh activity renews the timeline after four minutes.
+With unavailable activity, newer usage renews the timeline when the previous
+timeline’s reading reaches ten minutes. Unchanged timestamps do not extend
+freshness. The provider requests a reload after 15 minutes and includes precomputed activity,
 usage, and reset expiry entries. macOS controls actual delivery and may defer or
 coalesce requests; activity is not a real-time task monitor. When the host is
 stopped it cannot detect subsequent account changes, and cached values expire to

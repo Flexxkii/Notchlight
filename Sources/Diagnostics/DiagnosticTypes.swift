@@ -44,7 +44,8 @@ public enum DiagnosticEventName: String, Sendable, Codable {
 /// on change and in periodic full-context checkpoints instead of every sample.
 internal enum DiagnosticSampleContext {
     static let keys: Set<String> = [
-        "codex_connected", "codex_monitoring", "codex_working", "codex_activity_available",
+        "codex_connected", "codex_monitoring", "codex_working", "codex_activity_available", "codex_activity_sampled",
+        "activityReason", "usage_snapshot", "power_on_battery", "effects_reduced", "status_signal_count",
         "active_task_count", "activity_watcher", "usage_available", "usage_stale", "usage_refreshing",
         "settings_visible", "settings_occluded", "settings_minimized", "preview_present", "preview_pulse_active",
         "border_enabled", "border_effective_enabled", "pulse_requested", "pulse.animationActive", "reduceMotion",

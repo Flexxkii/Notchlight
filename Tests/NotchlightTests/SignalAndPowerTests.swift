@@ -11,6 +11,7 @@ import CodexIntegration
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = BorderModel(defaults: defaults, startIntegration: false, startOverlay: false)
         defer { model.stopServices() }
+        #expect(!model.codexLinked && model.attentionEnabled)
         model.isEnabled = true
         model.showOnlyWhileWorking = true
         let signal = try StatusSignal(source: "build", state: .working, message: "Building")
@@ -35,6 +36,9 @@ import CodexIntegration
         model.codexLinked = false
         #expect(model.activeSignal == signal)
         model.customSignalsEnabled = false
+        model.codexLinked = true
+        #expect(model.activeSignal == attention)
+        model.codexLinked = false
         #expect(model.activeSignal == nil)
         #expect(!model.effectiveIsEnabled)
     }

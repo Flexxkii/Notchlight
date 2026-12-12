@@ -52,7 +52,7 @@ public final class CodexActivityObservation {
     public convenience init(diagnostics: DiagnosticRecorder = .disabled, codexHome: URL? = nil) {
         let reader = CodexActivityReader(diagnostics: diagnostics, codexHome: codexHome)
         self.init(reader: reader, diagnostics: diagnostics,
-                  watcher: ActivityFileWatcher(root: reader.codexHome))
+                  watcher: ActivityFileWatcher(root: reader.codexHome, diagnostics: diagnostics))
     }
 
     init(reader: CodexActivityReader, diagnostics: DiagnosticRecorder = .disabled,
@@ -215,7 +215,7 @@ public final class CodexActivityObservation {
     private func scheduleBatch(after delay: TimeInterval? = nil) {
         guard ready, !sleeping, continuation != nil, readTask == nil, !pending.isEmpty else { return }
         let current = generation, revision = environmentRevision
-        let catalogDelay = pending.catalog && pending.paths.isEmpty && !pending.reconcile
+        let catalogDelay = pending.wantsCatalog && pending.paths.isEmpty && !pending.reconcile
             ? timing.catalog - Date().timeIntervalSince(lastCatalog) : 0
         let deadline = ContinuousClock.now + .seconds(max(0, delay ?? max(timing.batch, catalogDelay)))
         if let batchDeadline, batchDeadline <= deadline { return }
@@ -237,12 +237,14 @@ public final class CodexActivityObservation {
         var changes = pending
         pending = ActivityFileChanges()
         let untilCatalog = timing.catalog - Date().timeIntervalSince(lastCatalog)
-        if changes.catalog && !changes.reconcile && untilCatalog > 0 {
+        if changes.wantsCatalog && !changes.reconcile && untilCatalog > 0 {
+            pending.catalog = changes.catalog
+            pending.directoryHint = changes.directoryHint
             changes.catalog = false
-            pending.catalog = true
+            changes.directoryHint = false
             if changes.paths.isEmpty { scheduleBatch(after: untilCatalog); return }
         }
-        if changes.catalog || changes.reconcile { lastCatalog = Date() }
+        if changes.wantsCatalog || changes.reconcile { lastCatalog = Date() }
         if changes.reconcile {
             reconciliations = min(reconciliations, Int64.max - 1) + 1
             diagnostics.record(.operation, fields: ["operation": .string("activityReconcile"),
@@ -253,9 +255,16 @@ public final class CodexActivityObservation {
         expiryTask?.cancel(); expiryTask = nil
         let current = generation, revision = environmentRevision
         let launch = launchDate, reader = reader
+        let trigger: String
+        if reason == "lifecycle" { trigger = "initial" }
+        else if reason == "safety" { trigger = "safety" }
+        else if changes.reconcile || reason == "catalogRetry" { trigger = "recovery" }
+        else if !changes.paths.isEmpty { trigger = changes.wantsCatalog ? "combined" : "session" }
+        else { trigger = changes.catalog ? "catalog" : "directory" }
         readTask = Task { [weak self] in
             let result = await reader.refresh(paths: changes.reconcile ? nil : changes.paths,
-                refreshCatalog: changes.catalog || changes.reconcile, launchDate: launch, reason: reason)
+                refreshCatalog: changes.wantsCatalog || changes.reconcile, launchDate: launch,
+                reason: reason, trigger: trigger)
             guard !Task.isCancelled, let self, self.generation == current,
                   self.environmentRevision == revision, !self.sleeping else { return }
             self.readTask = nil
@@ -316,7 +325,8 @@ public final class CodexActivityObservation {
     private func publish(_ result: ActivityRefresh) {
         let value = result.snapshot
         if includesFreshness || lastSnapshot?.isWorking != value.isWorking || lastSnapshot?.isAvailable != value.isAvailable
-            || lastSnapshot?.activeTaskCount != value.activeTaskCount || lastSnapshot?.detail != value.detail {
+            || lastSnapshot?.activeTaskCount != value.activeTaskCount || lastSnapshot?.detail != value.detail
+            || lastSnapshot?.unavailability != value.unavailability {
             lastSnapshot = value
             continuation?.yield(value)
         }
@@ -328,6 +338,7 @@ public final class CodexActivityObservation {
             let result = await reader.reclassify()
             guard !Task.isCancelled, let self, self.generation == current,
                   self.environmentRevision == revision, !self.sleeping else { return }
+            self.diagnostics.record(.operation, fields: ["operation": .string("activityExpiry"), "trigger": .string("deadline")])
             self.publish(result)
         }
     }

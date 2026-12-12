@@ -7,6 +7,12 @@ struct DiagnosticsSettingsView: View {
         DisclosureGroup("Diagnostics") {
             VStack(alignment: .leading, spacing: 10) {
                 Toggle("Record performance diagnostics", isOn: $controller.recordingEnabled)
+                if controller.recordingEnabled {
+                    Toggle("Keep detailed samples while idle", isOn: $controller.detailedRecording)
+                    Text(controller.detailedRecording ? "Samples every 2 seconds." :
+                        "Samples every 2 seconds during activity and every 10 seconds during stable idle. Brief idle peaks may be missed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text(controller.statusText)
                     .font(.caption)
                     .foregroundStyle(.secondary)

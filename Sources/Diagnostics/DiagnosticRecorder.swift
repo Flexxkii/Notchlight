@@ -44,6 +44,8 @@ public final class DiagnosticRecorder: @unchecked Sendable {
     private var resetScheduled = false
     private var pendingResetReason: String?
     private var counters: [DiagnosticCounter: (count: Int, duration: UInt64)] = [:]
+    private var idleCadence = false
+    private var detailed = false
 
     // Queue-confined state.
     private var sampleTimer: DispatchSourceTimer?
@@ -57,6 +59,10 @@ public final class DiagnosticRecorder: @unchecked Sendable {
     private var fileIndex = 0
     private var fileOpened = Date.distantPast
     private var writerFailed = false
+    private var stableSince: UInt64?
+    private var producer: [String: DiagnosticValue] = [:]
+    private var retainedBytes = 0
+    private var pruneAt = Date.distantPast
 
     public var isEnabled: Bool { lock.withLock { enabled } }
     public var status: DiagnosticStatus {
@@ -124,6 +130,8 @@ public final class DiagnosticRecorder: @unchecked Sendable {
             }
             guard change else { return }
             previous = nil
+            stableSince = nil
+            lock.withLock { idleCadence = false }
             lastContextCheckpoint = nil
             if value {
                 writerFailed = false
@@ -134,13 +142,14 @@ public final class DiagnosticRecorder: @unchecked Sendable {
                                                           attributes: [.posixPermissions: 0o700])
                     try prune()
                     var fields = DiagnosticEnvironment.fields()
+                    producer = fields.filter { ["version", "build", "executableUUID"].contains($0.key) }
                     fields["phase"] = .string("sessionStart")
                     append(.lifecycle, fields: fields)
                     let cached = lock.withLock { context }
                     if !cached.isEmpty { append(.context, fields: cached) }
                     sample()
                     drain()
-                    startTimers()
+                    if !writerFailed { startTimers() }
                 } catch { failWriter("directoryUnavailable") }
             } else {
                 stopTimers()
@@ -158,9 +167,18 @@ public final class DiagnosticRecorder: @unchecked Sendable {
         append(event, fields: fields)
     }
 
+    public func setDetailedRecording(_ value: Bool) {
+        guard !permanentNoOp else { return }
+        lock.withLock { detailed = value }
+        if value { queue.async { [weak self] in self?.resumeFastSampling() } }
+    }
+
+    internal var isSamplingIdle: Bool { lock.withLock { idleCadence } }
+
     public func updateContext(_ fields: [String: DiagnosticValue]) {
         guard !permanentNoOp else { return }
         let allowed = Self.filtered(fields)
+        var resume = false
         let schedule = lock.withLock { () -> Bool in
             var changed: [String: DiagnosticValue] = [:]
             for (key, value) in allowed where context[key] != value { context[key] = value; changed[key] = value }
@@ -168,8 +186,10 @@ public final class DiagnosticRecorder: @unchecked Sendable {
             revision &+= 1
             guard enabled, !stopped else { return false }
             changed["contextRevision"] = .int(Int64(clamping: revision))
+            resume = idleCadence
             return appendLocked(.context, fields: changed)
         }
+        if resume { queue.async { [weak self] in self?.resumeFastSampling() } }
         scheduleDrain(if: schedule)
     }
 
@@ -285,8 +305,8 @@ public final class DiagnosticRecorder: @unchecked Sendable {
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let metadata = ExportMetadata(schemaVersion: 1, exportedAt: wallClock().ISO8601Format(),
-                                      environment: DiagnosticEnvironment.fields(), logFiles: copies.map(\.lastPathComponent))
+        let metadata = ExportMetadata(schemaVersion: 2, exportedAt: wallClock().ISO8601Format(),
+                                      exporter: DiagnosticEnvironment.fields(), logFiles: copies.map(\.lastPathComponent))
         try encoder.encode(metadata).write(to: root.appendingPathComponent("metadata.json"), options: .atomic)
         try DiagnosticReport.render(logURLs: copies).write(to: root.appendingPathComponent("report.md"), atomically: true, encoding: .utf8)
         // Build beside the requested destination, then replace only after ditto succeeds.
@@ -307,6 +327,7 @@ public final class DiagnosticRecorder: @unchecked Sendable {
     private func sample() {
         guard isEnabled else { return }
         let tick = monotonicClock(), date = wallClock()
+        let idle = isSamplingIdle
         let checkpointDue = lastContextCheckpoint.map { tick < $0 || tick - $0 >= 60_000_000_000 } ?? true
         let state = lock.withLock {
             var drain = false
@@ -334,6 +355,7 @@ public final class DiagnosticRecorder: @unchecked Sendable {
                 "packageIdleWakeups": .int(Int64(clamping: snapshot.packageIdleWakeups)),
                 "interruptWakeups": .int(Int64(clamping: snapshot.interruptWakeups)),
                 "contextRevision": .int(Int64(clamping: state.1)),
+                "idleSampling": .bool(idle),
                 "thermal": .string(Self.thermalName),
                 "lowPower": .bool(ProcessInfo.processInfo.isLowPowerModeEnabled)
             ]) { _, new in new }
@@ -358,13 +380,15 @@ public final class DiagnosticRecorder: @unchecked Sendable {
                     fields["interruptWakeupDelta"] = .int(Int64(clamping: snapshot.interruptWakeups - a.interruptWakeups))
                     fields["pageinDelta"] = .int(Int64(clamping: snapshot.pageins - a.pageins))
                     fields["mixedState"] = .bool(state.1 != prior.revision)
-                    fields["sampleGap"] = .bool(elapsed > 4_500_000_000)
+                    fields["sampleGap"] = .bool(elapsed > (idle ? 12_500_000_000 : 4_500_000_000))
                     reason = ""
                 } else { reason = clockGap ? "clockDiscontinuity" : "counterDiscontinuity" }
             }
             if !reason.isEmpty { fields["baseline"] = .string(reason) }
             append(.resourceSample, fields: fields, tick: tick, date: date)
+            let stable = previous?.revision == state.1 && reason.isEmpty
             previous = SampleBaseline(snapshot: snapshot, tick: tick, date: date, revision: state.1)
+            if !idle { considerIdleSampling(stable: stable, tick: tick, revision: state.1) }
             if lock.withLock({ errorCategory == "samplingFailed" }) { setError(nil) }
         } catch {
             previous = nil
@@ -396,6 +420,38 @@ public final class DiagnosticRecorder: @unchecked Sendable {
         flushTimer?.schedule(deadline: .now() + .seconds(5), repeating: .seconds(5), leeway: .milliseconds(200))
         flushTimer?.setEventHandler { [weak self] in self?.drain() }
         flushTimer?.resume()
+    }
+    private func considerIdleSampling(stable: Bool, tick: UInt64, revision sampled: UInt64) {
+        guard stable else { stableSince = nil; return }
+        guard let since = stableSince, tick >= since else { stableSince = tick; return }
+        guard tick - since >= 10_000_000_000 else { return }
+        let slow = lock.withLock {
+            guard enabled, !detailed, revision == sampled,
+                  context["settings_visible"] == .bool(false),
+                  context["hovered"] == .string("none"), context["menu"] == .string("none"),
+                  context["swipe.phase"] == .string("idle"),
+                  context["codex_connected"] != .bool(true) || context["codex_activity_available"] == .bool(true),
+                  context["status_signal_count"] == .int(0),
+                  !["usage_refreshing", "codex_working", "pulse.animationActive", "preview_pulse_active",
+                    "diagnostics_exporting"].contains(where: { context[$0] == .bool(true) }) else { return false }
+            idleCadence = true
+            return true
+        }
+        guard slow else { return }
+        drain()
+        sampleTimer?.schedule(deadline: .now() + .seconds(10), repeating: .seconds(10), leeway: .milliseconds(500))
+        flushTimer?.schedule(deadline: .now() + .seconds(15), repeating: .seconds(15), leeway: .milliseconds(500))
+    }
+
+    private func resumeFastSampling() {
+        guard isSamplingIdle, isEnabled else { return }
+        // Close the longer interval before switching the gap threshold back.
+        sample()
+        lock.withLock { idleCadence = false }
+        stableSince = nil
+        drain()
+        sampleTimer?.schedule(deadline: .now() + samplingInterval, repeating: samplingInterval, leeway: .milliseconds(200))
+        flushTimer?.schedule(deadline: .now() + .seconds(5), repeating: .seconds(5), leeway: .milliseconds(200))
     }
     private func stopTimers() {
         sampleTimer?.cancel(); sampleTimer = nil
@@ -446,24 +502,34 @@ public final class DiagnosticRecorder: @unchecked Sendable {
         encoder.dateEncodingStrategy = .iso8601
         var data = Data()
         do {
-            for record in batch {
-                let encoded = try encoder.encode(record) + Data([10])
-                if !data.isEmpty, data.count + encoded.count > min(65_536, config.maximumFileBytes) {
+            if file != nil, wallClock().timeIntervalSince(fileOpened) >= min(config.rotationAge, config.maximumAge) {
+                try closeFile()
+            }
+            for var record in batch {
+                var encoded = try encoder.encode(record) + Data([10])
+                if fileBytes + data.count + encoded.count > config.maximumFileBytes {
+                    if !data.isEmpty { try write(data); data.removeAll(keepingCapacity: true) }
+                    try closeFile()
+                }
+                // Attach provenance to the first real event without changing
+                // its sequence or inventing a second session-start event.
+                if file == nil && data.isEmpty {
+                    record.fields.merge(producer) { _, value in value }
+                    encoded = try encoder.encode(record) + Data([10])
+                }
+                if !data.isEmpty, data.count + encoded.count > 65_536 {
                     try write(data); data.removeAll(keepingCapacity: true)
                 }
                 data.append(encoded)
             }
             if !data.isEmpty { try write(data) }
             try file?.synchronize()
-            try prune()
+            if retainedBytes > config.maximumTotalBytes || wallClock() >= pruneAt { try prune() }
         } catch { failWriter("writeFailed") }
     }
 
     private func write(_ data: Data) throws {
         guard data.count <= config.maximumFileBytes else { throw CocoaError(.fileWriteUnknown) }
-        if file != nil, fileBytes + data.count > config.maximumFileBytes || wallClock().timeIntervalSince(fileOpened) >= min(config.rotationAge, config.maximumAge) {
-            try closeFile()
-        }
         if file == nil {
             let name = lock.withLock { session }
             let url = directory.appendingPathComponent("session-\(name)-\(String(format: "%05d", fileIndex)).jsonl")
@@ -473,10 +539,12 @@ public final class DiagnosticRecorder: @unchecked Sendable {
             fileURL = url
             fileBytes = 0
             fileOpened = wallClock()
+            pruneAt = min(pruneAt, fileOpened.addingTimeInterval(config.maximumAge))
             try FileManager.default.setAttributes([.creationDate: fileOpened], ofItemAtPath: url.path)
         }
         try file?.write(contentsOf: data)
         fileBytes += data.count
+        retainedBytes += data.count
     }
     private func closeFile() throws {
         var failure: Error?
@@ -500,12 +568,16 @@ public final class DiagnosticRecorder: @unchecked Sendable {
             .sorted { ($0.1.creationDate ?? .distantPast) < ($1.1.creationDate ?? .distantPast) }
         var bytes = files.reduce(0) { $0 + ($1.1.fileSize ?? 0) }
         let cutoff = wallClock().addingTimeInterval(-config.maximumAge)
+        pruneAt = wallClock().addingTimeInterval(config.maximumAge)
         for (url, values) in files where url != fileURL {
             if (values.creationDate ?? .distantPast) <= cutoff || bytes > config.maximumTotalBytes {
                 try FileManager.default.removeItem(at: url)
                 bytes -= values.fileSize ?? 0
+            } else if let created = values.creationDate {
+                pruneAt = min(pruneAt, created.addingTimeInterval(config.maximumAge))
             }
         }
+        retainedBytes = bytes
     }
     private func failWriter(_ category: String) {
         writerFailed = true
@@ -536,12 +608,31 @@ public final class DiagnosticRecorder: @unchecked Sendable {
             let displayParts = key.split(separator: ".")
             let displayKey = displayParts.count == 3 && displayParts[0] == "display" && Int(displayParts[1]) != nil && ["width", "height", "scale"].contains(String(displayParts[2]))
             guard allowedKeys.contains(key) || displayKey else { return false }
+            switch key {
+            case "codex_activity_sampled", "usage_snapshot", "effects_reduced", "power_on_battery", "power_low_power_mode",
+                 "idleSampling", "cachedCatalog", "catalogSkipped":
+                guard case .bool = value else { return false }
+            case "status_signal_count", "watchAdded", "watchRemoved", "catalogAdded", "catalogRemoved":
+                guard case .int(let count) = value, count >= 0 else { return false }
+            case "hover_text_size_points":
+                guard case .double = value else { return false }
+            case "activityReason":
+                guard case .string(let reason) = value,
+                      ["none", "unresolvedLifecycle", "expiredHeartbeat", "unreadableFile", "catalogUnavailable"].contains(reason) else { return false }
+            case "trigger":
+                guard case .string(let trigger) = value,
+                      ["initial", "safety", "recovery", "directory", "catalog", "session", "combined", "deadline"].contains(trigger) else { return false }
+            default: break
+            }
             if case .double(let number) = value { return number.isFinite }
             if case .string(let text) = value { return text.utf8.count <= 256 && !text.contains("\n") && !text.contains("/") && !text.contains("\\") && !text.contains("@") }
             return true
         }
     }
     private static let allowedKeys: Set<String> = [
+        "activityReason", "codex_activity_sampled", "usage_snapshot", "effects_reduced", "power_on_battery", "power_low_power_mode",
+        "status_signal_count", "hover_text_size_points", "idleSampling", "catalogAdded", "catalogRemoved",
+        "cachedCatalog", "watchAdded", "watchRemoved", "trigger", "catalogSkipped",
         "activity_watcher", "recoveryCount", "watcherFailures", "reconcileCount", "active_task_count", "border_effective_enabled", "border_enabled", "border_spacing_points", "bytesRead", "cachedFiles", "category", "changedFiles", "codex_activity_available", "codex_connected", "codex_monitoring", "codex_working", "diskReadBytes", "diskWriteBytes", "display.count", "enabled", "glow_enabled", "inactivity_timeout_minutes", "interruptWakeups", "launchID", "line_width_points", "menu", "notch.count", "operation", "outcome", "packageIdleWakeups", "pageins", "panel.visible", "parseFailures", "parsedRecords", "partial", "phase", "physicalFootprintBytes", "pid", "preview_present", "preview_pulse_active", "pulse", "pulse.animationActive", "pulse_requested", "reduceMotion", "render.lastUpdateAnimated", "residentBytes", "rolloutPaths", "rpcBytesReceived", "sampleAvailable", "show_only_while_working", "startIdentity", "started", "strips_enabled", "swipe.enabled", "swipe.eventPhase", "swipe.phase", "swipe.status", "swipe.transitionPhase", "systemTimeNanoseconds", "unreadableFiles", "usage_available", "usage_refreshing", "usage_stale", "userTimeNanoseconds",
         "settings_visible", "settings_minimized", "settings_occluded", "system_sleeping", "diagnostics_exporting", "hovered", "visible", "hiddenReason", "metadataChecks", "databaseAvailable", "queryRows",
         "processStartIdentity", "cpuDeltaNanoseconds", "elapsedNanoseconds", "cpuPercent", "diskReadDeltaBytes", "diskWriteDeltaBytes", "packageIdleWakeupDelta", "interruptWakeupDelta", "pageinDelta", "contextRevision", "mixedState", "sampleGap", "baseline", "reason", "errorCategory", "droppedCount", "intervalID", "durationNanoseconds", "mouse.count", "mouse.durationNanoseconds", "overlayUpdate.count", "overlayUpdate.durationNanoseconds", "render.count", "render.durationNanoseconds",
@@ -571,12 +662,12 @@ private struct DiagnosticRecord: Encodable {
     let wallTime: Date
     let monotonicNanoseconds: UInt64
     let event: DiagnosticEventName
-    let fields: [String: DiagnosticValue]
+    var fields: [String: DiagnosticValue]
 }
 private struct ExportMetadata: Encodable {
     let schemaVersion: Int
     let exportedAt: String
-    let environment: [String: DiagnosticValue]
+    let exporter: [String: DiagnosticValue]
     let logFiles: [String]
 }
 private extension DiagnosticValue {

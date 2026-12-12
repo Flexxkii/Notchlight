@@ -13,9 +13,7 @@ struct SpaceTransitionTests {
 
         coordinator.begin()
         #expect(coordinator.phase == .hidden)
-        try await waitUntil(coordinator, reaches: .revealing)
-        #expect(coordinator.phase == .revealing)
-        try await waitUntil(coordinator, reaches: .idle)
+        try await waitForIdle(coordinator)
         #expect(coordinator.phase == .idle)
         #expect(phases == [.hidden, .revealing, .idle])
     }
@@ -28,11 +26,9 @@ struct SpaceTransitionTests {
         coordinator.onPhaseChange = { phases.append($0) }
 
         coordinator.begin()
-        try await Task.sleep(for: .milliseconds(20))
         coordinator.begin()
         #expect(coordinator.phase == .hidden)
-        try await waitUntil(coordinator, reaches: .revealing)
-        try await waitUntil(coordinator, reaches: .idle)
+        try await waitForIdle(coordinator)
         #expect(coordinator.phase == .idle)
         #expect(phases == [.hidden, .revealing, .idle])
     }
@@ -155,14 +151,12 @@ struct SpaceTransitionTests {
     }
 
     @MainActor
-    private func waitUntil(
-        _ coordinator: SpaceTransitionCoordinator,
-        reaches expected: SpaceTransitionCoordinator.Phase
-    ) async throws {
-        for _ in 0..<100 {
-            if coordinator.phase == expected { return }
+    // The phase callback records every transition, including a reveal that
+    // can finish between two wakeups. Wait only for the stable final state.
+    private func waitForIdle(_ coordinator: SpaceTransitionCoordinator) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while coordinator.phase != .idle && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(coordinator.phase == expected)
     }
 }

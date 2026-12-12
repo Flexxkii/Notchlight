@@ -1,5 +1,6 @@
 import Foundation
 import CoreServices
+import Diagnostics
 import Darwin
 
 struct ActivityWatchTargets: Sendable {
@@ -16,14 +17,17 @@ struct ActivityWatchUpdate {
 struct ActivityFileChanges: Sendable {
     var paths: Set<String> = []
     var catalog = false
+    var directoryHint = false
+    var wantsCatalog: Bool { catalog || directoryHint }
     var reconcile = false
     var restart = false
 
-    var isEmpty: Bool { paths.isEmpty && !catalog && !reconcile && !restart }
+    var isEmpty: Bool { paths.isEmpty && !wantsCatalog && !reconcile && !restart }
 
     mutating func merge(_ other: Self) {
         paths.formUnion(other.paths)
         catalog = catalog || other.catalog
+        directoryHint = directoryHint || other.directoryHint
         reconcile = reconcile || other.reconcile
         restart = restart || other.restart
         if paths.count > 1_024 { paths.removeAll(); reconcile = true }
@@ -57,7 +61,18 @@ final class ActivityFileWatcher: ActivityWatching {
     private var fileWatches: [String: FileWatch] = [:]
     private var directoryTargets: [String: FileKind] = [:]
 
-    init(root: URL) { self.root = root }
+    private let diagnostics: DiagnosticRecorder
+
+    init(root: URL, diagnostics: DiagnosticRecorder = .disabled) {
+        self.root = root
+        self.diagnostics = diagnostics
+    }
+
+    private func recordChanges(added: Int = 0, removed: Int = 0) {
+        guard added + removed > 0 else { return }
+        diagnostics.record(.operation, fields: ["operation": .string("activityWatches"),
+            "watchAdded": .int(Int64(added)), "watchRemoved": .int(Int64(removed))])
+    }
 
     func start(_ receive: @escaping @Sendable (ActivityFileChanges) -> Void) -> Bool {
         stop()
@@ -104,6 +119,7 @@ final class ActivityFileWatcher: ActivityWatching {
     func stop() {
         receive = nil
         for watch in fileWatches.values { watch.source.cancel() }
+        recordChanges(removed: fileWatches.count)
         fileWatches.removeAll()
         directoryTargets.removeAll()
         guard let stream else { return }
@@ -123,7 +139,9 @@ final class ActivityFileWatcher: ActivityWatching {
         for path in targets.sessions { desired[path] = .session }
         for path in targets.sessionDirectories { desired[path] = .sessionDirectory }
         for path in targets.catalogs { desired[path] = .catalog }
-        for path in Set(fileWatches.keys).subtracting(desired.keys) {
+        let removed = Set(fileWatches.keys).subtracting(desired.keys)
+        var added = 0
+        for path in removed {
             fileWatches.removeValue(forKey: path)?.source.cancel()
         }
         var result = ActivityWatchUpdate()
@@ -137,18 +155,22 @@ final class ActivityFileWatcher: ActivityWatching {
             let source = Self.makeSource(descriptor: descriptor, queue: queue) { [weak self] detached in
                 Task { @MainActor [weak self] in
                     guard let self, self.fileWatches[path]?.id == id else { return }
-                    if detached { self.fileWatches.removeValue(forKey: path)?.source.cancel() }
+                    if detached {
+                        self.fileWatches.removeValue(forKey: path)?.source.cancel()
+                        self.recordChanges(removed: 1)
+                    }
                     switch kind {
                     case .session: self.receive?(ActivityFileChanges(paths: [path]))
                     case .catalog: self.receive?(ActivityFileChanges(catalog: true))
                     case .directory:
-                        self.receive?(ActivityFileChanges(catalog: true, reconcile: detached, restart: detached))
+                        self.receive?(ActivityFileChanges(directoryHint: true, reconcile: detached, restart: detached))
                     case .sessionDirectory:
                         self.receive?(ActivityFileChanges(reconcile: true, restart: detached))
                     case .ancestor: self.receive?(ActivityFileChanges(reconcile: true, restart: true))
                     }
                 }
             }
+            added += 1
             fileWatches[path] = FileWatch(id: id, source: source)
             source.resume()
             // Re-read newly armed files to cover a write between the prior scan
@@ -160,6 +182,7 @@ final class ActivityFileWatcher: ActivityWatching {
             case .ancestor: break
             }
         }
+        recordChanges(added: added, removed: removed.count)
         return result
     }
 

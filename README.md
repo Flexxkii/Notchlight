@@ -24,9 +24,12 @@ or simply give your notch a border in a color you like.
   hover details, and notch menu.
 - **Usage windows:** choose **5-hour**, **Weekly**, or **Automatic**, which
   prefers the five-hour window, then weekly, then another available limit.
+  Monthly requires a reported calendar month. Use **Automatic** to switch
+  away from a saved window that is no longer available.
 - **Automatic and manual refresh:** usage refreshes about once per minute while
-  working, and every five minutes during healthy idle, with a Refresh button in Settings. Failed refreshes preserve the last known
-  value and show a warning; missing usage is labeled unavailable.
+  working and every five minutes during healthy idle. A reset triggers a fresh
+  read. Previous values are marked as last known until a current reading arrives.
+  You can also refresh from Settings.
 - **Activity indicator:** local Codex activity switches the border to your
   chosen working color and adds a gently pulsing glow. The glow stops when
   work ends; Reduce Motion keeps it static while working.
@@ -103,7 +106,8 @@ or simply give your notch a border in a color you like.
 
 - **Local performance diagnostics:** enable or disable recording, reveal the
   log folder, or export a ZIP with a readable report and measurements such as
-  CPU, memory, disk I/O, wakeups, and app activity. Exporting does not upload it.
+  CPU, memory, disk I/O, wakeups, and app activity. For brief spikes, turn on
+  **Keep detailed samples while idle**. Exporting does not upload anything.
 - **Offline legal documents:** read the license, terms of use, privacy policy,
   and third-party notices from **Settings → License & terms** or the
   **About Notchlight & Legal…** application-menu item.
@@ -149,7 +153,8 @@ on macOS 27.2.1 with Xcode 27.2. Runtime behavior on macOS 14 and 26 has not bee
 verified. Intel builds are not included or tested.
 
 Account usage refreshes about once per minute while working or recovering from
-an error, and every five minutes during healthy idle. Refreshes pause during
+an error. Healthy idle and two successful readings during uncertain activity
+allow a five-minute interval. Refreshes pause during
 system sleep, preserve the last successful usage, and resume on wake.
 Local activity follows file changes, with a safety check about once per minute
 and a two-second polling
@@ -200,6 +205,10 @@ signing team, shared app group, extension sandbox, and matching versions before
 replacing the existing bundle. The prior app is preserved under `build/previous-app.*`.
 Without a signing identity, use `swift run Notchlight` for development.
 Signing alone does not notarize the app; notarization and stapling are separate steps.
+
+Pull requests run the Swift tests, packaging contracts and legal document
+comparison without signing. The [release procedure](docs/software-updates.md)
+records the packaged executable UUID, versions and source revision.
 
 The editable shipping icon is `Resources/Notchlight.icon`. Open it in Icon
 Composer, make your changes, and rebuild. Root legal documents are canonical;

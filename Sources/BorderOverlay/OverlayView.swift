@@ -394,8 +394,9 @@ final class OverlayView: NSView {
             if keepFillDuringCollapse {
                 // The glow repeats forever, so transaction completion cannot
                 // be used as the completion signal for this finite transition.
+                let deadline = ContinuousClock.now + .milliseconds(280)
                 collapseTask = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(for: .milliseconds(280)) }
+                    do { try await Task.sleep(until: deadline, clock: .continuous) }
                     catch { return }
                     guard let self, self.renderGeneration == generation, !self.isExpanded else { return }
                     CATransaction.begin()
@@ -504,7 +505,7 @@ final class OverlayView: NSView {
     private func installPulseIfNeeded() {
         borderLayer.removeAnimation(forKey: "borderPulseOpacity")
         borderLayer.removeAnimation(forKey: "borderPulseRadius")
-        let pulseActive = glow && pulse && !strokeRange.isEmpty && !reduceMotion
+        let pulseActive = isEnabled && glow && pulse && !strokeRange.isEmpty && !reduceMotion
         diagnostics.updateContext(["pulse.animationActive": .bool(pulseActive)])
         guard pulseActive else { return }
 

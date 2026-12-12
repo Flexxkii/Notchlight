@@ -6,6 +6,34 @@ import Testing
 
 @MainActor
 struct OverlayDiagnosticsTests {
+    @Test("Pausing and resuming a working border removes and restores exactly one pulse")
+    func masterVisibility() throws {
+        let geometry = PhysicalBorderGeometry(
+            screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+            notch: NotchGeometry(rect: CGRect(x: 663, y: 950, width: 185, height: 32)),
+            leftX: 661, rightX: 851, topY: 982, bottomY: 948, cornerRadius: 8)
+        let view = OverlayView(frame: CGRect(x: 0, y: 900, width: 700, height: 82), drawing: .physical(geometry),
+            lineWidth: 2, glow: true, pulse: true, padding: 0, strokeRange: .init(start: 0, end: 1),
+            color: .red, strips: BorderStripStyle(), reduceMotion: false, globalOrigin: .zero)
+        let border = try #require(view.layer?.sublayers?.first { $0.name == "border" })
+        let hitRect = view.collapsedHitRect
+        var presses = 0
+        view.onClick = { presses += 1 }
+        for (enabled, reduced, empty) in [(true, false, false), (false, false, false),
+                                           (true, false, false), (true, true, false), (true, false, true)] {
+            view.updateAppearance(lineWidth: 2, glow: true, pulse: true, padding: 0,
+                strokeRange: .init(start: 0, end: empty ? 0 : 1), color: .red, strips: BorderStripStyle(),
+                reduceMotion: reduced, content: NotchHoverContent(), isEnabled: enabled)
+            let keys = border.animationKeys()?.filter { $0.hasPrefix("borderPulse") }.sorted() ?? []
+            #expect(keys == (enabled && !reduced && !empty ? ["borderPulseOpacity", "borderPulseRadius"] : []))
+            if !enabled {
+                #expect(view.collapsedHitRect == hitRect)
+                #expect(view.accessibilityPerformPress())
+                #expect(presses == 1)
+            }
+        }
+    }
+
     @Test("pulse changes are logged once and rendering is aggregated")
     func pulseAndRenderTelemetry() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("overlay-diagnostics-\(UUID().uuidString)")

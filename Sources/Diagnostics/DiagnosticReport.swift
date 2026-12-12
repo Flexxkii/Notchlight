@@ -29,6 +29,7 @@ internal enum DiagnosticReport {
         for session in sessions {
             report += "\n## Session `\(safe(session.id))`\n\n"
             report += "Data quality: unavailable samples \(session.sampleUnavailable), sample gaps \(session.sampleGaps), baseline resets \(session.baselineResets), dangling begins \(session.danglingBegins), orphan ends \(session.orphanEnds).\n\n"
+            report += session.activity.summary
             report += session.resourceReport
             report += session.stateReport
             report += session.operationReport
@@ -216,13 +217,14 @@ internal enum DiagnosticReport {
         var sampleGaps = 0
         var sampleUnavailable = 0
         var baselineResets = 0
+        var activity = ActivitySummary()
         var resources = ResourceTotals()
         var stateGroups: [String: StateTotals] = [:]
         var mixedSamples = 0
         var operations: [String: Operation] = [:]
         var helpers: [String: Helper] = [:]
         var counters: [String: (duration: UInt64, count: Int64)] = [:]
-        private static let stateKeys = ["codex_connected", "codex_working", "settings_visible", "preview_pulse_active", "visible", "reduceMotion"]
+        private static let stateKeys = ["codex_connected", "codex_working", "codex_activity_available", "system_sleeping", "settings_visible", "preview_pulse_active", "visible", "reduceMotion"]
 
         init(id: String, records: [RecordLocation], reader: RecordReader) throws {
             self.id = id
@@ -239,18 +241,24 @@ internal enum DiagnosticReport {
                     let item = try reader.event(at: record)
                     if let prior, item.sequence > prior + 1 { sequenceGaps += Int(min(UInt64(Int.max), item.sequence - prior - 1)) }
                     prior = max(prior ?? 0, item.sequence)
-                    if item.event == DiagnosticEventName.context.rawValue {
-                        for key in Self.stateKeys where item.fields[key] != nil { context[key] = DiagnosticReport.valueString(item.fields[key]!) }
+                    activity.identifyProducer(item.fields)
+                    if item.event == "context" || item.event == "resourceSample" {
+                        for key in Self.stateKeys {
+                            if let value = item.fields[key] as? Bool { context[key] = value ? "true" : "false" }
+                        }
+                        if let sampled = item.fields["codex_activity_sampled"] as? Bool {
+                            context["codex_activity_sampled"] = sampled ? "true" : "false"
+                        }
+                        activity.observe(item, context: context)
                     }
                     if item.event == DiagnosticEventName.resourceSample.rawValue {
-                        for key in Self.stateKeys where item.fields[key] != nil { context[key] = DiagnosticReport.valueString(item.fields[key]!) }
                         resources.consume(item.fields)
                         if item.fields["sampleGap"] as? Bool == true { sampleGaps += 1 }
                         if item.fields["sampleAvailable"] as? Bool == false || item.fields["errorCategory"] != nil { sampleUnavailable += 1 }
                         let valid = item.fields["mixedState"] as? Bool != true && item.fields["cpuDeltaNanoseconds"] != nil && item.fields["elapsedNanoseconds"] != nil && item.fields["baseline"] == nil
                         if item.fields["mixedState"] as? Bool == true { mixedSamples += 1 }
                         if valid {
-                            let combo = Self.stateKeys.map { "\($0)=\(context[$0] ?? "unknown")" }.joined(separator: ",")
+                            let combo = ActivitySummary.state(context) + " · " + Self.stateKeys.map { "\($0)=\(context[$0] ?? "unknown")" }.joined(separator: ",")
                             stateGroups[combo, default: StateTotals()].samples += 1
                             stateGroups[combo, default: StateTotals()].cpu += u64(item.fields["cpuDeltaNanoseconds"]) ?? 0
                             stateGroups[combo, default: StateTotals()].elapsed += u64(item.fields["elapsedNanoseconds"]) ?? 0
@@ -261,7 +269,10 @@ internal enum DiagnosticReport {
                     if item.event == DiagnosticEventName.failure.rawValue {
                         droppedEvents += Int(max(0, DiagnosticReport.number(item.fields["droppedCount"]) ?? 0))
                     }
-                    if item.event == DiagnosticEventName.operation.rawValue { Self.consumeOperation(item, begins: &begins, output: &operations, orphanEnds: &orphanEnds) }
+                    if item.event == DiagnosticEventName.operation.rawValue {
+                        activity.consumeOperation(item)
+                        Self.consumeOperation(item, begins: &begins, output: &operations, orphanEnds: &orphanEnds)
+                    }
                     if item.event == DiagnosticEventName.helperLifecycle.rawValue || item.event == DiagnosticEventName.helperSample.rawValue {
                         Self.consumeHelper(item, into: &helpers)
                     }
@@ -301,7 +312,7 @@ internal enum DiagnosticReport {
             var text = "### Operations\n\n"
             if operations.isEmpty { return text + "No complete operation intervals recorded.\n\n" }
             for op in operations.values.sorted(by: { $0.name < $1.name }) {
-                text += "- `\(safe(op.name))`: \(op.count) calls, \(op.failures) failed, average \(formatDuration(op.durations.reduce(0, +) / UInt64(max(1, op.count)))), p95 \(formatDuration(percentile(op.durations, 0.95))), max \(formatDuration(op.durations.max() ?? 0))\n"
+                text += "- `\(safe(op.name))`: \(op.count) calls, \(op.results), average \(formatDuration(op.durations.reduce(0, +) / UInt64(max(1, op.count)))), p95 \(formatDuration(percentile(op.durations, 0.95))), max \(formatDuration(op.durations.max() ?? 0))\n"
             }
             return text + "\n"
         }
@@ -339,10 +350,10 @@ internal enum DiagnosticReport {
             guard item.fields["phase"] as? String == "end" else { return }
             if !begins.keys.contains(key) { orphanEnds += 1 }
             let duration = DiagnosticReport.u64(item.fields["durationNanoseconds"]) ?? begins.removeValue(forKey: key).map { item.monotonic &- $0.1 } ?? 0
-            let failed = (item.fields["outcome"] as? String).map { $0 != "success" } ?? false
+            let outcome = (item.fields["outcome"] as? String).flatMap(DiagnosticOutcome.init(rawValue:))
             output[name, default: Operation(name: name)].durations.append(duration)
             output[name, default: Operation(name: name)].count += 1
-            if failed { output[name, default: Operation(name: name)].failures += 1 }
+            output[name, default: Operation(name: name)].outcomes[outcome?.rawValue ?? "unknown", default: 0] += 1
             begins.removeValue(forKey: key)
         }
         private static func consumeHelper(_ item: Event, into helpers: inout [String: Helper]) {
@@ -366,7 +377,125 @@ internal enum DiagnosticReport {
         private func safe(_ value: String) -> String { DiagnosticReport.safe(value) }
     }
 
-    private struct Operation { let name: String; var durations: [UInt64] = []; var count = 0; var failures = 0 }
+    private struct Operation {
+        let name: String
+        var durations: [UInt64] = []
+        var count = 0
+        var outcomes: [String: Int] = [:]
+        var results: String {
+            ["success", "failed", "unavailable", "timedOut", "cancelled", "unknown"].compactMap { key in
+                outcomes[key].map { "\($0) \(key == "timedOut" ? "timed out" : key)" }
+            }.joined(separator: ", ")
+        }
+    }
+
+    private struct ActivitySummary {
+        var producer: String?
+        var started: UInt64?
+        var recovered = 0, interrupted = 0
+        var total: UInt64 = 0, longest: UInt64 = 0
+        var discontinuities = 0, duringSleep = 0
+        var walUnavailable = 0, cachedSuccess = 0, catalogRecovered = 0
+        var waitingForCatalog = false
+        // Reads on the activity actor are serial. Associate a legacy WAL miss
+        // only with the enclosing read, never with the next successful read.
+        var readOpen = false, missingWAL = false
+        var counts: [String: Int] = [:]
+
+        mutating func identifyProducer(_ fields: [String: Any]) {
+            guard producer == nil, let version = fields["version"] as? String,
+                  let build = fields["build"] as? String, let image = fields["executableUUID"] as? String,
+                  let uuid = UUID(uuidString: image) else { return }
+            let valid = [version, build].allSatisfy {
+                $0 == "unknown" || (!$0.isEmpty && $0.count <= 30 && $0.allSatisfy { $0.isNumber || $0 == "." })
+            }
+            if valid { producer = "\(version) (build \(build)), executable \(uuid.uuidString)" }
+        }
+
+        static func state(_ context: [String: String]) -> String {
+            if context["system_sleeping"] == "true" { return "Sleeping" }
+            if context["codex_connected"] == "false" { return "Disconnected" }
+            if context["codex_activity_available"] == "false" { return "Unknown activity" }
+            if context["codex_working"] == "true" { return "Working" }
+            return context["codex_activity_available"] == "true" ? "Idle" : "Unknown activity"
+        }
+
+        mutating func observe(_ event: Event, context: [String: String]) {
+            if event.fields["baseline"] as? String == "clockDiscontinuity" {
+                discontinuities += 1
+                if context["system_sleeping"] == "true" { duringSleep += 1 }
+            }
+            let monitoring = context["system_sleeping"] != "true" && context["codex_connected"] == "true"
+                && context["codex_activity_sampled"] != "false"
+            if monitoring && context["codex_activity_available"] == "false" {
+                if started == nil { started = event.monotonic }
+            } else if let start = started {
+                if monitoring, event.monotonic >= start {
+                    let elapsed = event.monotonic - start
+                    recovered += 1
+                    total += elapsed
+                    longest = max(longest, elapsed)
+                } else { interrupted += 1 }
+                started = nil
+            }
+        }
+
+        mutating func consumeOperation(_ item: Event) {
+            let fields = item.fields
+            let name = fields["operation"] as? String
+            let phase = fields["phase"] as? String
+            if name == "activityRead", phase == "begin" { readOpen = true; missingWAL = false }
+            if let name, name == "widgetReload" || (name == "usageRefresh" && phase == "end"),
+               let reason = fields["reason"] as? String,
+               ["connection", "allowance", "selection", "activity", "renewal", "startup", "accountChange",
+                "manual", "wake", "working", "idle", "recovery", "reset", "expired"].contains(reason) {
+                counts["\(name) · \(reason)", default: 0] += 1
+            }
+            if let trigger = fields["trigger"] as? String,
+               ["initial", "safety", "recovery", "directory", "catalog", "session", "combined", "deadline"].contains(trigger) {
+                counts["Activity trigger · \(trigger)", default: 0] += 1
+            }
+            for key in ["catalogAdded", "catalogRemoved", "watchAdded", "watchRemoved"] {
+                if let amount = fields[key] as? Int { counts[key, default: 0] += amount }
+            }
+            if fields["catalogSkipped"] as? Bool == true { counts["Unchanged catalog hints", default: 0] += 1 }
+            guard phase == "end" else { return }
+            let success = fields["outcome"] as? String == "success"
+            if name == "databaseQuery" {
+                if fields["errorCategory"] as? String == "walUnavailable" {
+                    walUnavailable += 1
+                    waitingForCatalog = true
+                    missingWAL = readOpen
+                } else if success && waitingForCatalog {
+                    catalogRecovered += 1
+                    waitingForCatalog = false
+                }
+            } else if name == "activityRead" {
+                let cached = fields["cachedCatalog"] as? Bool ??
+                    (fields["databaseAvailable"] as? Bool == false && (fields["cachedFiles"] as? Int ?? 0) > 0)
+                if missingWAL && cached && success { cachedSuccess += 1 }
+                readOpen = false
+                missingWAL = false
+            }
+        }
+
+        var summary: String {
+            var lines: [String] = []
+            if let producer { lines.append("Recorded by Notchlight \(producer)") }
+            if discontinuities > 0 { lines.append("Clock discontinuities \(discontinuities), including \(duringSleep) during sleep") }
+            let unfinished = interrupted + (started == nil ? 0 : 1)
+            if recovered + unfinished > 0 {
+                let duration = String(format: "%.3f s total, %.3f s longest", Double(total) / 1e9, Double(longest) / 1e9)
+                lines.append("Activity episodes recovered \(recovered), \(duration), incomplete \(unfinished)")
+            }
+            if walUnavailable > 0 {
+                lines.append("Missing WAL queries \(walUnavailable), successful reads using cache \(cachedSuccess), catalog gaps recovered \(catalogRecovered)")
+            }
+            for key in counts.keys.sorted() { lines.append("\(key) \(counts[key]!)") }
+            return lines.isEmpty ? "" : lines.map { "- " + $0 + "\n" }.joined() + "\n"
+        }
+    }
+
     private struct Helper { let id: String; var samples = 0; var maxCPUTime: UInt64 = 0; var hasCPUTime = false; var maxMemory: UInt64?; var partial = false }
     private static func u64(_ value: Any?) -> UInt64? { number(value).flatMap { $0 >= 0 ? UInt64($0) : nil } }
     private static func valueString(_ value: Any) -> String { if let s = value as? String { return s }; if let b = value as? Bool { return b ? "true" : "false" }; return String(describing: value) }

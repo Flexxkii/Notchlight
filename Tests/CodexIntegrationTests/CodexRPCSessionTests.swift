@@ -10,6 +10,7 @@ private extension CodexRPCSession {
     }
 }
 
+@Suite(.serialized)
 struct CodexRPCSessionTests {
     @Test("RPC session completes a fake helper exchange")
     func success() throws {
@@ -147,10 +148,21 @@ struct CodexRPCSessionTests {
         let recorder = try makeRecorder()
         defer { recorder.shutdown(); try? FileManager.default.removeItem(at: recorder.status.directory) }
         let token = CodexCancellationToken()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { token.cancel() }
-        #expect(throws: CodexUsageError.cancelled) {
-            try CodexRPCSession(cancellation: token, diagnostics: recorder, executable: helper.url, timeout: 1).readSnapshot()
+        // Cancel only after the helper has received the request. A global
+        // queue delay can otherwise expire before launch or after timeout.
+        let received = helper.url.appendingPathExtension("initialize")
+        Thread.detachNewThread {
+            let deadline = ContinuousClock.now + .seconds(4)
+            while !FileManager.default.fileExists(atPath: received.path) {
+                guard ContinuousClock.now < deadline else { return }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            token.cancel()
         }
+        #expect(throws: CodexUsageError.cancelled) {
+            try CodexRPCSession(cancellation: token, diagnostics: recorder, executable: helper.url, timeout: 5).readSnapshot()
+        }
+        #expect(FileManager.default.fileExists(atPath: received.path))
         recorder.flush()
         let log = try diagnosticText(in: recorder.status.directory)
         #expect(log.contains("\"outcome\":\"cancelled\""))
@@ -209,7 +221,12 @@ private struct FakeCodexHelper {
         case .malformed:
             body = "#!/bin/sh\necho 'not-json'\n"
         case .timeout:
-            body = "#!/bin/sh\nsleep 20\n"
+            body = """
+            #!/bin/sh
+            IFS= read -r line || exit 1
+            : > "$0.initialize"
+            while IFS= read -r line; do :; done
+            """
         case .slowAccount:
             body = "#!/bin/sh\nwhile IFS= read line; do\ncase \"$line\" in\n*'\"method\":\"initialize\"'*) echo '{\"id\":1,\"result\":{}}' ;;\n*'\"method\":\"account/read\"'*) sleep 0.4; echo '{\"id\":2,\"result\":{\"account\":{\"type\":\"chatgpt\"}}}' ;;\n*'\"method\":\"account/rateLimits/read\"'*) sleep 0.4; echo '{\"id\":3,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":12.5,\"windowDurationMins\":300}}}}' ;;\nesac\ndone\n"
         case .retryLimits:

@@ -12,7 +12,9 @@ release_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString'
 release_arch=$(lipo -archs build/Notchlight.app/Contents/MacOS/Notchlight)
 if [[ "$release_arch" == *" "* ]]; then release_arch=universal; fi
 release_name="Notchlight-${release_version}-macOS-${release_arch}.zip"
+release_manifest=$(python3 scripts/verify-release.py --app build/Notchlight.app)
 mkdir -p dist
+print -r -- "$release_manifest" > dist/release-identity.json
 ditto -c -k --sequesterRsrc --keepParent build/Notchlight.app "dist/$release_name"
 # Use an isolated archive folder so stale local releases cannot enter the feed.
 release_feed_dir=$(mktemp -d "${release_project_dir}/build/appcast.XXXXXX")
@@ -35,5 +37,6 @@ python3 scripts/verify-appcast.py dist/appcast.xml "dist/$release_name"
 )
 print "Created: dist/$release_name"
 print "Created: dist/SHA256SUMS.txt"
+print "Created: dist/release-identity.json (local verification record)"
 print "Created: dist/appcast.xml (signed feed and update archive)"
 print "Notarization is a separate step; a signed archive is not automatically notarized."

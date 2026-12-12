@@ -15,12 +15,19 @@ No private key belongs in this repository, release assets, or CI logs.
 
 ## Preparing a release
 
-1. Increment the marketing version and build number in `Resources/Info.plist`.
+1. Increment the marketing version and build number in both `Resources/Info.plist`
+   and `WidgetExtension/Info.plist`.
 2. Write `docs/releases/<version>.md`.
-3. Run the tests, native UI review, and packaging checks.
+3. Run the tests, native UI review, and packaging checks. Commit the release
+   inputs so the signed app can embed a clean source revision.
 4. With the correct Apple signing identity configured, run
    `./scripts/package-release.sh`. It signs the archive and feed using the
    Keychain key and rejects a mismatch with the embedded public key.
+   Keep the local `dist/release-identity.json` with the verification records.
+   It contains the Git revision, host and widget versions and builds, and
+   the executable UUID per architecture. To verify a local build independently,
+   run `python3 scripts/verify-release.py --app build/Notchlight.app` from the
+   clean checkout used to build it.
 5. Upload the ZIP, `SHA256SUMS.txt`, and `appcast.xml` to the matching `v<version>`
    GitHub release. Publish them together. The feed contains only that prepared
    release, avoiding accidental inclusion of old local test archives.

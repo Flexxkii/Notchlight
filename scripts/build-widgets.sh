@@ -33,11 +33,6 @@ xcrun swiftc $widget_flags -I "$widget_build" WidgetExtension/*.swift \
     -o "$widget_extension/Contents/MacOS/NotchlightWidgets"
 cp WidgetExtension/Info.plist "$widget_extension/Contents/Info.plist"
 cp "$widget_app/Contents/Resources/Notchlight.icns" "$widget_extension/Contents/Resources/"
-for widget_key in CFBundleShortVersionString CFBundleVersion; do
-    widget_value=$(/usr/libexec/PlistBuddy -c "Print :${widget_key}" "$widget_app/Contents/Info.plist")
-    /usr/libexec/PlistBuddy -c "Set :${widget_key} ${widget_value}" "$widget_extension/Contents/Info.plist"
-done
-
 # Obtain the actual signing team without hardcoding personal identifiers.
 cp "$widget_extension/Contents/MacOS/NotchlightWidgets" "$widget_build/signing-probe"
 codesign --force --sign "$NOTCHLIGHT_SIGNING_IDENTITY" "$widget_build/signing-probe"

@@ -1,6 +1,6 @@
 # Notchlight privacy policy
 
-Version 1.2 · Effective 7 November 2026
+Version 1.3 · Effective 12 December 2026
 Maintainer: Flexxkii (https://github.com/Flexxkii)
 Contact: https://github.com/Flexxkii/notchlight/issues
 
@@ -40,7 +40,9 @@ state and timestamps, not conversation text or task titles. This is read-only
 access to the Codex catalog and session files. It may not detect remote-only work.
 
 Usage refreshes about once per minute while working or recovering from an error,
-and every five minutes during healthy idle. Activity follows local file changes,
+and every five minutes during healthy idle or after two successful reads with
+uncertain activity. A limit reset, account change, wake or manual request can
+trigger an earlier refresh. Activity follows local file changes,
 with a safety check about once per minute and a two-second polling fallback if
 file notifications are unavailable. Turning off Connect to Codex or quitting
 stops that monitoring.
@@ -111,12 +113,18 @@ Input Monitoring in System Settings → Privacy & Security to stop this access.
 
 ## Local performance diagnostics
 
-Diagnostics are enabled by default. Every two seconds they sample app CPU,
-memory, I/O, page-ins, and wakeups, along with allowlisted app-state and timing
-metadata. Logs can include app/build/OS versions, processor and memory capacity,
-thermal and power state, timestamps, process/session identifiers, display and
-accessibility context, and Codex connection/activity state. These measurements
-help investigate performance; they are not uploaded automatically.
+Diagnostics are enabled by default. They sample CPU, memory, I/O, page-ins
+and wakeups every two seconds during activity and every ten seconds during
+stable idle. You can keep two-second sampling on in Settings.
+
+Each log segment identifies the app version, build and executable UUID. Other
+allowlisted metadata includes OS version, processor and memory capacity,
+battery power, Low Power Mode, reduced effects, thermal state, timestamps,
+process and session identifiers, display and accessibility context, hover
+text size and the number of visible signals. Logs can include Codex connection
+and activity state, reasons for unavailable activity, file and watch counts,
+refresh reasons and timing. Logs exclude signal text. Diagnostics stay local
+unless you choose to share them.
 
 Logs exclude conversation text, task titles, authentication tokens, account
 identifiers, raw RPC payloads, and absolute paths to Codex session files. They
@@ -126,8 +134,8 @@ as part of recording; turning recording off or quitting does not delete old
 logs or run a background cleanup service.
 
 Settings → Diagnostics lets you stop recording, reveal logs, or export a ZIP.
-An export contains raw measurements, environment metadata, and a readable
-report. It stays where you save it until you delete it. Copies you share or
+An export contains raw measurements, the exporting app’s environment metadata,
+and a readable report. It stays where you save it until you delete it. Copies you share or
 back up are outside Notchlight's control.
 
 ## Deletion and control

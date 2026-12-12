@@ -11,6 +11,7 @@ struct ActivityEventsHarness {
     static func main() async throws {
         let seconds = Double(ProcessInfo.processInfo.environment["ACTIVITY_SECONDS"] ?? "60") ?? 60
         let burst = CommandLine.arguments.contains("--burst")
+        let noise = CommandLine.arguments.contains("--catalog-noise")
         let trial = CommandLine.arguments.last ?? "1"
         let fixture = try Fixture()
         defer { fixture.close() }
@@ -20,7 +21,13 @@ struct ActivityEventsHarness {
         let before = try ProcessResourceSnapshot.read()
         let started = ContinuousClock.now
         var latencies: [Double] = []
-        if burst {
+        if noise {
+            // Directory notifications without changes to the task catalog.
+            for index in 0..<12 {
+                try Data().write(to: fixture.root.appendingPathComponent("unrelated-\(index)"))
+                try await Task.sleep(for: .seconds(1))
+            }
+        } else if burst {
             for _ in 0..<3 {
                 for working in [true, false] {
                     let transitionStart = ContinuousClock.now
@@ -42,7 +49,7 @@ struct ActivityEventsHarness {
         let implementation = "file-events"
         #endif
         let record: [String: Any] = [
-            "implementation": implementation, "scenario": burst ? "burst" : "idle", "trial": trial,
+            "implementation": implementation, "scenario": noise ? "catalog-noise" : burst ? "burst" : "idle", "trial": trial,
             "elapsedSeconds": elapsed,
             "cpuPercent": Double(after.userTimeNanoseconds - before.userTimeNanoseconds
                 + after.systemTimeNanoseconds - before.systemTimeNanoseconds) / 1e9 / elapsed * 100,
@@ -51,6 +58,7 @@ struct ActivityEventsHarness {
             "physicalFootprintBytes": after.physicalFootprintBytes,
             "metadataChecks": countsAfter.metadata - countsBefore.metadata,
             "activityReads": countsAfter.reads - countsBefore.reads,
+            "catalogQueries": countsAfter.queries - countsBefore.queries,
             "bytesRead": countsAfter.bytes - countsBefore.bytes,
             "latencySeconds": latencies,
             "finalWorking": fixture.latest?.isWorking ?? false,
@@ -129,18 +137,20 @@ private final class Fixture {
         Data("{\"type\":\"event_msg\",\"timestamp\":\"\(Date().ISO8601Format())\",\"payload\":{\"type\":\"\(type)\"}}\n".utf8)
     }
 
-    func counts() throws -> (metadata: Int, reads: Int, bytes: Int) {
+    func counts() throws -> (metadata: Int, reads: Int, bytes: Int, queries: Int) {
         recorder.flush()
-        var metadata = 0, reads = 0, bytes = 0
+        var metadata = 0, reads = 0, bytes = 0, queries = 0
         for url in try FileManager.default.contentsOfDirectory(at: logs, includingPropertiesForKeys: nil) where url.pathExtension == "jsonl" {
             for line in try Data(contentsOf: url).split(separator: 10) {
                 guard let record = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                      let fields = record["fields"] as? [String: Any], fields["operation"] as? String == "activityRead",
+                      let fields = record["fields"] as? [String: Any],
                       fields["phase"] as? String == "end" else { continue }
+                if fields["operation"] as? String == "databaseQuery" { queries += 1 }
+                guard fields["operation"] as? String == "activityRead" else { continue }
                 reads += 1; metadata += fields["metadataChecks"] as? Int ?? 0; bytes += fields["bytesRead"] as? Int ?? 0
             }
         }
-        return (metadata, reads, bytes)
+        return (metadata, reads, bytes, queries)
     }
 
     func close() {

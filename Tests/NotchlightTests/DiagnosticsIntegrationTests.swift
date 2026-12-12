@@ -13,6 +13,8 @@ struct DiagnosticsIntegrationTests {
         defer { fixture.cleanup() }
         let controller = DiagnosticsController(defaults: fixture.defaults, recorder: fixture.recorder, observeSystem: false)
         #expect(controller.recordingEnabled)
+        controller.detailedRecording = true
+        #expect(fixture.defaults.bool(forKey: "diagnostics.detailed"))
         controller.recordingEnabled = false
         #expect(!fixture.recorder.isEnabled)
         #expect(fixture.defaults.object(forKey: "diagnostics.enabled") as? Bool == false)
@@ -48,6 +50,39 @@ struct DiagnosticsIntegrationTests {
         #expect(contexts.contains { $0["codex_working"] as? Bool == true })
         #expect(contexts.contains { $0["active_task_count"] as? Int == 3 })
         #expect(contexts.contains { $0["border_effective_enabled"] as? Bool == false })
+    }
+
+    @Test("a successful read, selected window and genuine zero are distinct")
+    func windowAvailability() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set("monthly", forKey: "codex.window")
+        let model = BorderModel(defaults: fixture.defaults, startIntegration: false, startOverlay: false,
+                                diagnostics: fixture.recorder)
+        defer { model.stopServices() }
+        model.codexLinked = true
+        #expect(model.supports(.automatic) && !model.supports(.weekly))
+        model.codex.recordUsage(.init(windows: [], sampledAt: .now))
+        fixture.recorder.flush()
+        let contexts = try fixture.contexts()
+        #expect(contexts.compactMap { $0["usage_snapshot"] as? Bool }.last == true)
+        #expect(contexts.compactMap { $0["usage_available"] as? Bool }.last == false)
+        model.codex.recordUsage(.init(windows: [.init(usedPercent: 45, windowDurationMins: 43_200, resetsAt: nil)], sampledAt: .now))
+        #expect(model.codexWindow == .monthly && !model.supports(.monthly) && model.selectedUsage == nil)
+        #expect(fixture.defaults.string(forKey: "codex.window") == "monthly")
+        model.codexWindow = .automatic
+        #expect(model.selectedUsage?.title == "30-day")
+        model.codex.recordUsage(.init(windows: [.init(usedPercent: 0, windowDurationMins: 10_080, resetsAt: nil)], sampledAt: .now))
+        #expect(model.supports(.weekly) && !model.supports(.fiveHour))
+        #expect(model.selectedUsage?.usedPercent == 0)
+        model.codex.recordActivity(.init(isWorking: false, activeTaskCount: 0, isAvailable: false,
+                                         detail: "private", sampledAt: .now, unavailability: .unresolvedLifecycle))
+        #expect(!model.effectivePulse && model.hoverContent.usageText.contains("0%"))
+        fixture.recorder.flush()
+        #expect(try fixture.contexts().compactMap { $0["usage_available"] as? Bool }.last == true)
+        model.codex.recordUsage(.init(windows: [.init(usedPercent: 5, windowDurationMins: 43_200, resetsAt: nil,
+                                                       isCalendarMonth: true)], sampledAt: .now))
+        #expect(model.supports(.monthly))
     }
 
     @Test("settings diagnostics observe the actual window without starting a SwiftUI timer")
