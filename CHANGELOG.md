@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.3 (unreleased)
+## [1.3.3](https://github.com/Flexxkii/Notchlight/releases/tag/v1.3.3) — 2026-12-12
 
 - Clarify activity, allowance resets, window selection and attention setup.
 - Stop paused pulses and reduce idle diagnostics, catalog queries and refreshes.
