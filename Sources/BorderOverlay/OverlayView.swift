@@ -513,6 +513,7 @@ final class OverlayView: NSView {
         let now = CACurrentMediaTime()
         let phase = now.truncatingRemainder(dividingBy: duration)
         let opacity = CAKeyframeAnimation(keyPath: "shadowOpacity")
+        opacity.preferredFrameRateRange = BorderOverlayController.pulseFrameRateRange
         opacity.values = [0.25, 1.0, 0.25]
         opacity.keyTimes = [0, 0.5, 1]
         opacity.timingFunctions = [CAMediaTimingFunction(name: .easeInEaseOut), CAMediaTimingFunction(name: .easeInEaseOut)]
@@ -522,6 +523,7 @@ final class OverlayView: NSView {
         opacity.isRemovedOnCompletion = false
 
         let radius = CAKeyframeAnimation(keyPath: "shadowRadius")
+        radius.preferredFrameRateRange = BorderOverlayController.pulseFrameRateRange
         radius.values = [3, 12, 3]
         radius.keyTimes = [0, 0.5, 1]
         radius.timingFunctions = [CAMediaTimingFunction(name: .easeInEaseOut), CAMediaTimingFunction(name: .easeInEaseOut)]
