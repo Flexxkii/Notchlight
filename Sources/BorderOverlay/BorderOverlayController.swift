@@ -4,6 +4,10 @@ import Diagnostics
 /// Owns the notch overlays and routes pointer interaction only over the notch.
 @MainActor
 public final class BorderOverlayController {
+    /// The slow glow can otherwise drive WindowServer at the full display rate.
+    /// Only the repeating shadows in the overlay and its preview use this range.
+    public static let pulseFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 24, preferred: 24)
+
     public private(set) var detectedNotchCount = 0
     public private(set) var targetDescription = "Overlay disabled"
     public private(set) var swipeMonitoringStatus: SwipeMonitoringStatus = .disabled

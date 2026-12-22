@@ -1,4 +1,5 @@
 import AppKit
+import BorderOverlay
 import SwiftUI
 import Testing
 @testable import Notchlight
@@ -19,6 +20,7 @@ struct PreviewOutlineTests {
         view.update(style)
         let animation = try #require(view.strokeLayer.animation(forKey: PreviewOutlineView.pulseKey) as? CAAnimationGroup)
         #expect(animation.duration == 1.8)
+        #expect(animation.preferredFrameRateRange == BorderOverlayController.pulseFrameRateRange)
         let opacity = try #require(animation.animations?.first as? CAKeyframeAnimation)
         let values = try #require(opacity.values as? [Double])
         #expect(values.count == 61)

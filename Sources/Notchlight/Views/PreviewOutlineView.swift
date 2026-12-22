@@ -1,3 +1,4 @@
+import BorderOverlay
 import SwiftUI
 
 @MainActor
@@ -98,6 +99,7 @@ final class PreviewOutlineView: NSView {
         radius.values = values.map { 3 + 9 * $0 }
         radius.duration = 1.8
         let group = CAAnimationGroup()
+        group.preferredFrameRateRange = BorderOverlayController.pulseFrameRateRange
         group.animations = [opacity, radius]
         group.duration = 1.8
         group.repeatCount = .infinity

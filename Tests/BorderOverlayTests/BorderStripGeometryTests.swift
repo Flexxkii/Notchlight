@@ -115,9 +115,12 @@ struct BorderStripGeometryTests {
         let radius = try #require(border.animation(forKey: "borderPulseRadius"))
         #expect((opacity.value(forKey: "values") as? [NSNumber])?.map(\.doubleValue) == [0.25, 1, 0.25])
         #expect((radius.value(forKey: "values") as? [NSNumber])?.map(\.doubleValue) == [3, 12, 3])
-        #expect(opacity.duration == 1.8)
-        #expect(radius.duration == 1.8)
-        #expect(opacity.repeatCount.isInfinite)
+        #expect(opacity.beginTime == radius.beginTime)
+        for animation in [opacity, radius] {
+            #expect(animation.duration == 1.8)
+            #expect(animation.repeatCount.isInfinite)
+            #expect(animation.preferredFrameRateRange == CAFrameRateRange(minimum: 20, maximum: 24, preferred: 24))
+        }
     }
 
     @MainActor
