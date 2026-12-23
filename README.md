@@ -31,8 +31,9 @@ or simply give your notch a border in a color you like.
   read. Previous values are marked as last known until a current reading arrives.
   You can also refresh from Settings.
 - **Activity indicator:** local Codex activity switches the border to your
-  chosen working color and adds a gently pulsing glow. The glow stops when
-  work ends; Reduce Motion keeps it static while working.
+  working color. The glow stays steady on battery and pulses when plugged in.
+  Reduce Motion keeps it steady on either power source. The glow stops when
+  work ends.
 - **Show only while working:** optionally hide the border and ruler ticks
   after Codex becomes idle. Choose immediately or a delay of 1, 5, 10, 30, or
   60 minutes. New activity brings them back.

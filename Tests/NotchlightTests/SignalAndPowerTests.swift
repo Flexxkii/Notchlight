@@ -23,6 +23,11 @@ import CodexIntegration
         #expect(model.effectiveEndPercentage == 100)
         #expect(model.hoverContent.resetText == "Building")
         #expect(model.effectivePulse)
+        model.power.record(onBattery: true, lowPowerMode: false)
+        #expect(model.effectiveGlow && !model.effectivePulse)
+        #expect(model.activeSignal == signal)
+        model.power.record(onBattery: false, lowPowerMode: false)
+        #expect(model.effectiveGlow && model.effectivePulse)
         model.isEnabled = false
         #expect(!model.effectiveIsEnabled)
         model.isEnabled = true
@@ -43,6 +48,40 @@ import CodexIntegration
         #expect(!model.effectiveIsEnabled)
     }
 
+    @Test func workingGlowFollowsPowerWithoutChangingActivityOrPreferences() {
+        let suite = "working-glow-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = BorderModel(defaults: defaults, startIntegration: false, startOverlay: false)
+        defer { model.stopServices() }
+        model.power.record(onBattery: true, lowPowerMode: false)
+        model.codexLinked = true
+        model.codex.recordUsage(CodexUsageSnapshot(windows: [
+            CodexUsageValue(usedPercent: 48, windowDurationMins: 300, resetsAt: .now.addingTimeInterval(3600))
+        ], sampledAt: .now))
+        model.codex.recordActivity(CodexActivitySnapshot(isWorking: true, activeTaskCount: 1,
+                                                        isAvailable: true, detail: "Working", sampledAt: .now))
+        let progress = model.effectiveEndPercentage
+        let color = model.effectiveBorderColor
+        #expect(progress > 0)
+        #expect(!model.effectsReduced)
+        #expect(model.effectiveGlow && !model.effectivePulse)
+
+        model.power.record(onBattery: false, lowPowerMode: false)
+        #expect(model.effectiveGlow && model.effectivePulse)
+        model.power.record(onBattery: true, lowPowerMode: true)
+        #expect(model.effectiveGlow && !model.effectivePulse)
+        #expect(model.effectiveBorderColor == color)
+        #expect(model.effectiveEndPercentage == progress)
+        #expect(model.codex.isWorking)
+        #expect(!model.glow && !model.batteryAwareEffects)
+
+        model.codex.recordActivity(CodexActivitySnapshot(isWorking: false, activeTaskCount: 0,
+                                                        isAvailable: true, detail: "Idle", sampledAt: .now))
+        model.power.record(onBattery: false, lowPowerMode: false)
+        #expect(!model.effectiveGlow && !model.effectivePulse)
+    }
+
     @Test func powerTransitionsPreserveAppearanceAndStatus() {
         let suite = "power-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -54,7 +93,7 @@ import CodexIntegration
                                                         isAvailable: true, detail: "Working", sampledAt: .now))
         model.glow = true
         model.power.record(onBattery: true, lowPowerMode: false)
-        #expect(model.effectivePulse) // Opt-in, never silently changes saved appearance.
+        #expect(model.effectiveGlow && !model.effectivePulse)
         model.batteryAwareEffects = true
         #expect(model.effectsReduced)
         #expect(!model.effectiveGlow && !model.effectivePulse)
@@ -68,7 +107,9 @@ import CodexIntegration
         #expect(!model.effectiveGlow)
         #expect(model.glow)
         model.batteryAwareEffects = false
-        #expect(model.effectiveGlow)
+        #expect(model.effectiveGlow && !model.effectivePulse)
+        model.power.record(onBattery: false, lowPowerMode: false)
+        #expect(model.effectiveGlow && !model.effectivePulse)
         let restored = BorderModel(defaults: defaults, startIntegration: false, startOverlay: false)
         #expect(!restored.batteryAwareEffects)
         #expect(restored.glow)

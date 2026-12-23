@@ -152,7 +152,7 @@ final class BorderModel {
         return codexLinked ? codex.isWorking : glow
     }
     var effectivePulse: Bool {
-        guard !effectsReduced else { return false }
+        guard !power.onBattery, !effectsReduced else { return false }
         if let activeSignal { return activeSignal.state == .working }
         return codexLinked && codex.isWorking
     }
