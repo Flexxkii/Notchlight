@@ -122,7 +122,7 @@ CLI and existing sign-in; it does not include a subscription or extra usage.
 If you have Notchlight 1.3.0 or later, choose **Check for Updates…** in the notch menu. For a fresh install or an earlier version, follow the steps below.
 
 1. Open the [latest release](https://github.com/Flexxkii/Notchlight/releases/latest).
-2. Download `Notchlight-1.3.3-macOS-arm64.zip`, then unzip it.
+2. Download `Notchlight-1.3.4-macOS-arm64.zip`, then unzip it.
 3. Move `Notchlight.app` to Applications and open it.
 4. Adjust the border, or enable **Connect to Codex** if Codex is installed and
    signed in on your Mac.
@@ -145,13 +145,13 @@ The repository and its releases are public.
 | --- | --- |
 | Operating system | macOS 14 or later |
 | Visible notch border | A supported notched MacBook display |
-| Published 1.3.3 build | Apple Silicon (`arm64`) |
+| Published 1.3.4 build | Apple Silicon (`arm64`) |
 | Optional Codex usage reader | macOS 14.4 or later, an OpenAI-signed Codex CLI, and a compatible sign-in |
 | Building from source | Full Xcode 26+ with Swift 6.2+ and Icon Composer asset compilation |
 
 The minimum deployment target is macOS 14. The release was built and checked
-on macOS 27.2.1 with Xcode 27.2. The automated checks also passed on
-macOS 26.7.3 with Xcode 26.6. Runtime behavior on macOS 14 remains unverified.
+on macOS 27.3.1 with Xcode 27.3. Automated checks run on macOS 26.
+Runtime behavior on macOS 14 remains unverified.
 Intel builds are not included or tested.
 
 Account usage refreshes about once per minute while working or recovering from
