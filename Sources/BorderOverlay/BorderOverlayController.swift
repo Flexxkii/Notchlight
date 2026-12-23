@@ -4,9 +4,9 @@ import Diagnostics
 /// Owns the notch overlays and routes pointer interaction only over the notch.
 @MainActor
 public final class BorderOverlayController {
-    /// The slow glow can otherwise drive WindowServer at the full display rate.
-    /// Only the repeating shadows in the overlay and its preview use this range.
-    public static let pulseFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 24, preferred: 24)
+    /// Request 36 samples per 1.8-second glow cycle on both 60 and 120 Hz
+    /// displays. Hover and Space transitions keep the system's normal cadence.
+    public static let pulseFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 20, preferred: 20)
 
     public private(set) var detectedNotchCount = 0
     public private(set) var targetDescription = "Overlay disabled"
@@ -17,8 +17,6 @@ public final class BorderOverlayController {
 
     private var panels: [String: OverlayPanel] = [:]
     private var observers: [NSObjectProtocol] = []
-    private var globalMouseMonitor: Any?
-    private var localMouseMonitor: Any?
     private var menuTrackingObserver: NSObjectProtocol?
     private var hoveredPanelKey: String?
     private var menuPanelKey: String?
@@ -26,6 +24,7 @@ public final class BorderOverlayController {
     private let spaceTransition = SpaceTransitionCoordinator()
     private let menuHint = NotchMenuHintController()
     private var sessionIsActive = true
+    private var screensAsleep = false
     private var isStarted = false
     private var isEnabled = false
     private var lineWidth: CGFloat = 1
@@ -61,8 +60,6 @@ public final class BorderOverlayController {
 
     isolated deinit {
         menuHint.stop()
-        if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
-        if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
         swipeEventSession?.stop()
         swipeEventSession = nil
         if let menuTrackingObserver { NotificationCenter.default.removeObserver(menuTrackingObserver) }
@@ -106,7 +103,6 @@ public final class BorderOverlayController {
         self.hoverContent = hoverContent
         self.hoverStyle = hoverStyle
         self.reduceEffects = reduceEffects
-        installMouseMonitorsIfNeeded()
         refreshDisplayState()
         synchronizePanels()
         refreshHover()
@@ -186,10 +182,6 @@ public final class BorderOverlayController {
         spaceTransition.cancel()
         currentMenu?.cancelTracking()
         finishMenuTracking()
-        if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
-        if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
-        globalMouseMonitor = nil
-        localMouseMonitor = nil
         swipeGestureActive = false
         swipeEventSession?.stop()
         swipeEventSession = nil
@@ -199,32 +191,19 @@ public final class BorderOverlayController {
         updateDiagnosticContext()
     }
 
-    private func installMouseMonitorsIfNeeded() {
-        let events: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
-        if globalMouseMonitor == nil {
-            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: events) { [weak self] _ in
-                MainActor.assumeIsolated { self?.handleMouseMovement() }
-            }
-        }
-        if localMouseMonitor == nil {
-            localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
-                MainActor.assumeIsolated { self?.handleMouseMovement() }
-                return event
-            }
-        }
-    }
-
-    private func handleMouseMovement() {
+    private func handleHoverBoundary() {
         let measuring = diagnostics.isEnabled
         let start = measuring ? DispatchTime.now().uptimeNanoseconds : 0
-        refreshHover()
+        refreshHover(pointerMoved: true)
         if measuring {
             diagnostics.aggregate(.mouse, durationNanoseconds: DispatchTime.now().uptimeNanoseconds - start)
         }
     }
 
-    private func refreshHover() {
-        guard isStarted else { return }
+    private func refreshHover(pointerMoved: Bool = false) {
+        guard isStarted, !panels.isEmpty else { return }
+        // While a menu or Space transition owns input, movement cannot change it.
+        if pointerMoved, menuPanelKey != nil || spaceTransition.phase != .idle { return }
         guard spaceTransition.phase == .idle else {
             for panel in panels.values { panel.ignoresMouseEvents = true }
             return
@@ -241,6 +220,7 @@ public final class BorderOverlayController {
             return region.contains(point)
         }?.key
         let previousHoveredPanelKey = hoveredPanelKey
+        if pointerMoved, previousHoveredPanelKey == nextKey { return }
         hoveredPanelKey = nextKey
         if previousHoveredPanelKey != nextKey {
             diagnostics.updateContext(["hovered": nextKey.map { .string($0) } ?? .string("none")])
@@ -290,6 +270,20 @@ public final class BorderOverlayController {
 
     private func registerObservers() {
         observers.append(NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard notification.object is OverlayPanel else { return }
+            MainActor.assumeIsolated { self?.refreshPulseVisibility() }
+        })
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification] {
+            observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.screensAsleep = name == NSWorkspace.screensDidSleepNotification
+                    self?.refreshPulseVisibility()
+                }
+            })
+        }
+        observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.displaysChanged() }
@@ -308,6 +302,7 @@ public final class BorderOverlayController {
                 Task { @MainActor [weak self] in
                     if name != NSWorkspace.accessibilityDisplayOptionsDidChangeNotification {
                         self?.sessionIsActive = true
+                        self?.refreshPulseVisibility()
                     }
                     self?.systemReduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                     self?.displaysChanged()
@@ -324,10 +319,18 @@ public final class BorderOverlayController {
             observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.sessionIsActive = false
+                    self?.refreshPulseVisibility()
                     self?.menuHint.reconcile(target: nil)
                     self?.handleSwipeUnavailable()
                 }
             })
+        }
+    }
+
+    private func refreshPulseVisibility() {
+        for panel in panels.values {
+            let visible = sessionIsActive && !screensAsleep && panel.occlusionState.contains(.visible)
+            (panel.contentView as? OverlayView)?.setPulseVisible(visible)
         }
     }
 
@@ -440,13 +443,14 @@ public final class BorderOverlayController {
                 panel = existing
                 view = existingView
                 if panel.frame != frame { panel.setFrame(frame, display: false) }
-                view.frame = NSRect(origin: .zero, size: frame.size)
+                if view.frame.size != frame.size { view.setFrameSize(frame.size) }
                 view.updateGeometry(geometry, globalOrigin: frame.origin)
             } else {
                 view = OverlayView(frame: NSRect(origin: .zero, size: frame.size), drawing: .physical(geometry),
                                    lineWidth: lineWidth, glow: glow, pulse: pulse, padding: padding,
                                    strokeRange: strokeRange, color: color, strips: strips,
                                    reduceMotion: reduceMotion, globalOrigin: frame.origin,
+                                   content: hoverContent, hoverStyle: hoverStyle, isEnabled: isEnabled,
                                    diagnostics: diagnostics)
                 panel = OverlayPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
                 panel.diagnostics = diagnostics
@@ -457,7 +461,6 @@ public final class BorderOverlayController {
                 panel.hasShadow = false
                 panel.hidesOnDeactivate = false
                 panel.ignoresMouseEvents = true
-                panel.acceptsMouseMovedEvents = true
                 panel.isMovable = false
                 panel.contentView = view
                 if spaceTransition.phase != .idle {
@@ -468,6 +471,7 @@ public final class BorderOverlayController {
                 }
                 panels[key] = panel
                 view.onClick = { [weak self] in self?.showMenu(for: key) }
+                view.onHoverBoundary = { [weak self] in self?.handleHoverBoundary() }
             }
             view.updateAppearance(lineWidth: lineWidth, glow: glow, pulse: pulse, padding: padding,
                                   strokeRange: strokeRange, color: color, strips: strips, reduceMotion: reduceMotion,
@@ -481,6 +485,7 @@ public final class BorderOverlayController {
         }
         if let hoveredPanelKey, !activeKeys.contains(hoveredPanelKey) { self.hoveredPanelKey = nil }
         if panels.isEmpty { diagnostics.updateContext(["pulse.animationActive": .bool(false)]) }
+        refreshPulseVisibility()
         synchronizeMenuHint()
         updateDiagnosticContext()
     }

@@ -3,7 +3,7 @@ import AppKit
 /// Appearance and placement for the five percentage markers drawn across the
 /// border contour. Values are normalized at construction time so renderers can
 /// use the style without repeating preference validation.
-public struct BorderStripStyle {
+public struct BorderStripStyle: Equatable {
     public let isEnabled: Bool
     public let thickness: CGFloat
     public let length: CGFloat

@@ -111,15 +111,37 @@ struct BorderStripGeometryTests {
     func busyPulseAnimation() throws {
         let view = pulseView(pulse: true, glow: true, strokeRange: .init(start: 0, end: 1), reduceMotion: false)
         let border = try #require(view.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first { $0.name == "border" })
-        let opacity = try #require(border.animation(forKey: "borderPulseOpacity"))
-        let radius = try #require(border.animation(forKey: "borderPulseRadius"))
-        #expect((opacity.value(forKey: "values") as? [NSNumber])?.map(\.doubleValue) == [0.25, 1, 0.25])
-        #expect((radius.value(forKey: "values") as? [NSNumber])?.map(\.doubleValue) == [3, 12, 3])
+        let opacity = try #require(border.animation(forKey: "borderPulseOpacity") as? CAKeyframeAnimation)
+        let radius = try #require(border.animation(forKey: "borderPulseRadius") as? CAKeyframeAnimation)
+        #expect((opacity.values as? [NSNumber])?.map(\.doubleValue) == [0.25, 1, 0.25])
+        #expect((radius.values as? [NSNumber])?.map(\.doubleValue) == [3, 12, 3])
         #expect(opacity.beginTime == radius.beginTime)
         for animation in [opacity, radius] {
+            #expect(animation.keyTimes?.map(\.doubleValue) == [0, 0.5, 1])
+            #expect(animation.calculationMode == .linear)
+            #expect(animation.timingFunctions?.count == 2)
             #expect(animation.duration == 1.8)
             #expect(animation.repeatCount.isInfinite)
-            #expect(animation.preferredFrameRateRange == CAFrameRateRange(minimum: 20, maximum: 24, preferred: 24))
+            #expect(animation.preferredFrameRateRange == CAFrameRateRange(minimum: 20, maximum: 20, preferred: 20))
+        }
+    }
+
+    @MainActor
+    @Test("occlusion suspends both shadows and only eligible pulses resume")
+    func pulseVisibility() throws {
+        let view = pulseView(pulse: true, glow: true, strokeRange: .init(start: 0, end: 1), reduceMotion: false)
+        let border = try #require(view.layer?.sublayers?.first { $0.name == "border" } as? CAShapeLayer)
+        for reduced in [false, true] {
+            view.setPulseVisible(false)
+            #expect(border.animationKeys()?.isEmpty ?? true)
+            view.updateAppearance(lineWidth: 3, glow: true, pulse: true, padding: 0,
+                                  strokeRange: .init(start: 0, end: 0.6), color: .blue, strips: BorderStripStyle(),
+                                  reduceMotion: reduced, content: NotchHoverContent(), isEnabled: true)
+            #expect(border.animationKeys()?.isEmpty ?? true)
+            #expect(border.strokeEnd == 0.6)
+            view.setPulseVisible(true)
+            let keys = border.animationKeys()?.sorted() ?? []
+            #expect(keys == (reduced ? [] : ["borderPulseOpacity", "borderPulseRadius"]))
         }
     }
 

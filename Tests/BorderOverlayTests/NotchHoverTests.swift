@@ -283,6 +283,30 @@ struct NotchHoverTests {
     }
 
     @MainActor
+    @Test("hover and progress changes reuse the running glow")
+    func hoverReusesPulse() throws {
+        let view = busyHoverView()
+        let border = try #require(view.layer?.sublayers?.first { $0.name == "border" } as? CAShapeLayer)
+        let keys = ["borderPulseOpacity", "borderPulseRadius"]
+        for key in keys {
+            let original = try #require(border.animation(forKey: key)?.copy() as? CAAnimation)
+            original.setValue(true, forKey: "testRunningPulse")
+            border.add(original, forKey: key)
+        }
+        view.setExpanded(true, animated: true)
+        #expect(border.animation(forKey: "hoverPath") != nil)
+        view.updateAppearance(lineWidth: 3, glow: true, pulse: true, padding: 0,
+                              strokeRange: .init(start: 0, end: 0.6), color: .blue, strips: BorderStripStyle(),
+                              reduceMotion: false, content: NotchHoverContent(usageText: "60%"), isEnabled: true)
+        #expect(border.strokeEnd == 0.6)
+        #expect(border.lineWidth == 3)
+        #expect(border.animation(forKey: "hoverPath") == nil)
+        for key in keys {
+            #expect(border.animation(forKey: key)?.value(forKey: "testRunningPulse") as? Bool == true)
+        }
+    }
+
+    @MainActor
     @Test("collapse cleanup completes while the busy pulse repeats")
     func collapseCleanupRunsAlongsidePulse() async throws {
         let view = busyHoverView()
@@ -344,6 +368,29 @@ struct NotchHoverTests {
         #expect(view.expandedHitRect == before)
         let layers = try #require(view.layer?.sublayers?.compactMap { $0 as? CAShapeLayer })
         #expect(layers.contains(where: { $0.isHidden }))
+    }
+
+    @MainActor
+    @Test("native tracking follows both hit regions without subscribing to mouse movement")
+    func trackingAreasFollowGeometry() {
+        let view = busyHoverView()
+        func checkAreas() {
+            let areas = view.trackingAreas.filter { $0.owner === view }
+            #expect(areas.count == 2)
+            #expect(areas.contains { $0.rect == view.collapsedHitRect })
+            #expect(areas.contains { $0.rect == view.expandedHitRect })
+            for area in areas {
+                #expect(area.options.contains([.mouseEnteredAndExited, .activeAlways, .enabledDuringMouseDrag]))
+                #expect(!area.options.contains(.mouseMoved))
+            }
+        }
+        checkAreas()
+        view.setExpanded(true, animated: false)
+        checkAreas()
+        let old = view.collapsedHitRect
+        view.updateGeometry(geometry, globalOrigin: CGPoint(x: 125, y: 900))
+        #expect(view.collapsedHitRect != old)
+        checkAreas()
     }
 
     @MainActor

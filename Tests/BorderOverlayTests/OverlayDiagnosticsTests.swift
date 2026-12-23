@@ -34,7 +34,7 @@ struct OverlayDiagnosticsTests {
         }
     }
 
-    @Test("pulse changes are logged once and rendering is aggregated")
+    @Test("unchanged appearance skips renders and pulse changes are logged once")
     func pulseAndRenderTelemetry() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("overlay-diagnostics-\(UUID().uuidString)")
         let recorder = DiagnosticRecorder(directory: directory)
@@ -70,7 +70,8 @@ struct OverlayDiagnosticsTests {
         #expect(context.compactMap { $0["pulse.animationActive"] as? Bool } == [false, true, false])
         let counters = events.filter { $0["event"] as? String == "counters" }.compactMap { $0["fields"] as? [String: Any] }
         #expect(counters.count == 1)
-        #expect((counters.first?["render.count"] as? Int ?? 0) >= 8)
+        // Initial, pulse enabled, expanded and reduced motion.
+        #expect(counters.first?["render.count"] as? Int == 4)
         #expect((counters.first?["render.durationNanoseconds"] as? Int ?? 0) > 0)
     }
 }
