@@ -720,6 +720,29 @@ struct ActivityObservationTests {
         try await wait { f.values.last?.isWorking == false }
     }
 
+    @Test("unchanged watch lists retry missing files and forget removed requests")
+    func retryMissingWatches() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("notchlight-watches-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let watcher = ActivityFileWatcher(root: root)
+        defer { watcher.stop() }
+        try #require(watcher.start { _ in })
+        let kept = root.appendingPathComponent("kept.jsonl")
+        let dropped = root.appendingPathComponent("dropped.jsonl")
+        let targets = ActivityWatchTargets(sessions: [kept.path])
+        #expect(watcher.updateTargets(.init(sessions: [kept.path, dropped.path])).changes.isEmpty)
+        #expect(watcher.updateTargets(targets).changes.isEmpty)
+        try Data().write(to: kept)
+        try Data().write(to: dropped)
+        #expect(watcher.updateTargets(targets).changes.paths == [kept.path])
+        #expect(watcher.updateTargets(targets).changes.isEmpty)
+        watcher.stop()
+        try #require(watcher.start { _ in })
+        #expect(watcher.updateTargets(targets).changes.paths == [kept.path])
+    }
+
     @Test("a deleted log recreated with an open writer is watched again")
     func nativeRecreation() async throws {
         let f = try Fixture(native: true)

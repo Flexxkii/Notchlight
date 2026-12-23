@@ -3,7 +3,7 @@ import CoreServices
 import Diagnostics
 import Darwin
 
-struct ActivityWatchTargets: Sendable {
+struct ActivityWatchTargets: Equatable, Sendable {
     var sessions: Set<String> = []
     var sessionDirectories: Set<String> = []
     var catalogs: Set<String> = []
@@ -60,6 +60,8 @@ final class ActivityFileWatcher: ActivityWatching {
     }
     private var fileWatches: [String: FileWatch] = [:]
     private var directoryTargets: [String: FileKind] = [:]
+    private var requestedTargets: ActivityWatchTargets?
+    private var pendingWatches: [String: FileKind] = [:]
 
     private let diagnostics: DiagnosticRecorder
 
@@ -122,6 +124,8 @@ final class ActivityFileWatcher: ActivityWatching {
         recordChanges(removed: fileWatches.count)
         fileWatches.removeAll()
         directoryTargets.removeAll()
+        requestedTargets = nil
+        pendingWatches.removeAll()
         guard let stream else { return }
         self.stream = nil
         FSEventStreamStop(stream)
@@ -135,17 +139,24 @@ final class ActivityFileWatcher: ActivityWatching {
     /// descriptor. Vnode sources deliver writes immediately, without polling.
     func updateTargets(_ targets: ActivityWatchTargets) -> ActivityWatchUpdate {
         guard stream != nil else { return ActivityWatchUpdate(failed: true) }
-        var desired = directoryTargets
-        for path in targets.sessions { desired[path] = .session }
-        for path in targets.sessionDirectories { desired[path] = .sessionDirectory }
-        for path in targets.catalogs { desired[path] = .catalog }
-        let removed = Set(fileWatches.keys).subtracting(desired.keys)
-        var added = 0
-        for path in removed {
-            fileWatches.removeValue(forKey: path)?.source.cancel()
+        // Most writes change a session's contents without changing the watch
+        // list. Retry missing and detached descriptors even on those writes.
+        var removed = 0
+        if targets != requestedTargets {
+            var desired = directoryTargets
+            for path in targets.sessions { desired[path] = .session }
+            for path in targets.sessionDirectories { desired[path] = .sessionDirectory }
+            for path in targets.catalogs { desired[path] = .catalog }
+            for path in fileWatches.keys where desired[path] == nil {
+                fileWatches.removeValue(forKey: path)?.source.cancel()
+                removed += 1
+            }
+            pendingWatches = desired.filter { fileWatches[$0.key] == nil }
+            requestedTargets = targets
         }
+        var added = 0
         var result = ActivityWatchUpdate()
-        for (path, kind) in desired where fileWatches[path] == nil {
+        for (path, kind) in pendingWatches {
             let descriptor = open(path, O_EVTONLY | O_CLOEXEC)
             guard descriptor >= 0 else {
                 if errno != ENOENT && errno != ENOTDIR { result.failed = true }
@@ -157,6 +168,7 @@ final class ActivityFileWatcher: ActivityWatching {
                     guard let self, self.fileWatches[path]?.id == id else { return }
                     if detached {
                         self.fileWatches.removeValue(forKey: path)?.source.cancel()
+                        self.pendingWatches[path] = kind
                         self.recordChanges(removed: 1)
                     }
                     switch kind {
@@ -171,6 +183,7 @@ final class ActivityFileWatcher: ActivityWatching {
                 }
             }
             added += 1
+            pendingWatches.removeValue(forKey: path)
             fileWatches[path] = FileWatch(id: id, source: source)
             source.resume()
             // Re-read newly armed files to cover a write between the prior scan
@@ -182,7 +195,7 @@ final class ActivityFileWatcher: ActivityWatching {
             case .ancestor: break
             }
         }
-        recordChanges(added: added, removed: removed.count)
+        recordChanges(added: added, removed: removed)
         return result
     }
 
