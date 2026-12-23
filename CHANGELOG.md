@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.4](https://github.com/Flexxkii/Notchlight/releases/tag/v1.3.4) — 2026-12-23
+
+- Keep the working glow steady on battery and resume pulsing on external power.
+- Lower the pulse frame rate and pause the animation when the overlay is hidden, the display sleeps, or the session becomes inactive.
+- Reduce background work for notch hover detection and Codex activity monitoring.
+
+[Release notes](docs/releases/1.3.4.md)
+
 ## [1.3.3](https://github.com/Flexxkii/Notchlight/releases/tag/v1.3.3) — 2026-12-12
 
 - Clarify activity, allowance resets, window selection and attention setup.
