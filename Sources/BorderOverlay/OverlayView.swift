@@ -18,6 +18,7 @@ final class OverlayView: NSView {
     private var hoverStyle: NotchHoverStyle
     private var isEnabled: Bool
     private var isExpanded = false
+    private var pulseVisible = true
 
     /// Origin of the panel in global screen coordinates. Content views are
     /// laid out in panel-local coordinates, while geometry uses NSScreen's
@@ -158,6 +159,25 @@ final class OverlayView: NSView {
         hoverLayout?.expandedHitRect.offsetBy(dx: -globalOrigin.x, dy: -globalOrigin.y) ?? bounds
     }
     var onClick: (() -> Void)?
+    var onHoverBoundary: (() -> Void)?
+    private var hoverAreas: [NSTrackingArea] = []
+
+    override func mouseEntered(with event: NSEvent) { onHoverBoundary?() }
+    override func mouseExited(with event: NSEvent) { onHoverBoundary?() }
+
+    private func updateHoverAreas() {
+        // Track both edges continuously. Entering the notch expands it, and
+        // leaving its wider wings collapses it, even while another app is active.
+        let rects = [collapsedHitRect, expandedHitRect]
+        guard hoverAreas.map(\.rect) != rects else { return }
+        for area in hoverAreas { removeTrackingArea(area) }
+        hoverAreas = rects.map { rect in
+            let area = NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .activeAlways, .enabledDuringMouseDrag],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            return area
+        }
+    }
 
     static func panelFrame(for geometry: PhysicalBorderGeometry, content: NotchHoverContent, margin: CGFloat, style: NotchHoverStyle = NotchHoverStyle()) -> NSRect {
         let layout = NotchHoverGeometry.layout(for: geometry, content: content, style: style)
@@ -190,14 +210,24 @@ final class OverlayView: NSView {
         hoverStyle: NotchHoverStyle = NotchHoverStyle(),
         isEnabled: Bool
     ) {
-        self.lineWidth = OverlayGeometry.normalizedLineWidth(lineWidth)
+        let lineWidth = OverlayGeometry.normalizedLineWidth(lineWidth)
+        let padding = OverlayGeometry.normalizedPadding(padding)
+        let color = color.usingColorSpace(.sRGB) ?? color
+        let reduceMotionChanged = self.reduceMotion != reduceMotion
+        // Activity updates can leave every visible property unchanged. Preserve
+        // the in-flight hover transition and the compositor's running pulse.
+        guard self.lineWidth != lineWidth || self.padding != padding || self.color != color
+            || self.glow != glow || self.pulse != pulse || self.strokeRange != strokeRange
+            || self.strips != strips || self.content != content || self.hoverStyle != hoverStyle
+            || self.isEnabled != isEnabled || reduceMotionChanged || borderLayer.frame != bounds
+        else { return }
+        self.lineWidth = lineWidth
         self.glow = glow
         self.pulse = pulse
-        self.padding = OverlayGeometry.normalizedPadding(padding)
+        self.padding = padding
         self.strokeRange = strokeRange
-        self.color = color.usingColorSpace(.sRGB) ?? color
+        self.color = color
         self.strips = strips
-        let reduceMotionChanged = self.reduceMotion != reduceMotion
         self.reduceMotion = reduceMotion
         self.content = content
         self.hoverStyle = hoverStyle
@@ -312,6 +342,7 @@ final class OverlayView: NSView {
         guard case let .physical(collapsed) = drawing else { return }
         let layout = NotchHoverGeometry.layout(for: collapsed, content: content, style: hoverStyle)
         hoverLayout = layout
+        updateHoverAreas()
         geometry = expanded ? layout.expandedGeometry : layout.collapsedGeometry
         let path = physicalPath(geometry).cgPath
         let fillPath = closedPhysicalPath(layout.fillGeometry(expanded: expanded)).cgPath
@@ -326,7 +357,7 @@ final class OverlayView: NSView {
         renderGeneration &+= 1
         let generation = renderGeneration
 
-        borderLayer.removeAllAnimations()
+        borderLayer.removeAnimation(forKey: "hoverPath")
         stripLayer.removeAllAnimations()
         fillLayer.removeAllAnimations()
         usageContainer.removeAllAnimations()
@@ -502,12 +533,23 @@ final class OverlayView: NSView {
         layer.add(animation, forKey: "hoverOpacity")
     }
 
+    func setPulseVisible(_ visible: Bool) {
+        guard pulseVisible != visible else { return }
+        pulseVisible = visible
+        installPulseIfNeeded()
+    }
+
     private func installPulseIfNeeded() {
-        borderLayer.removeAnimation(forKey: "borderPulseOpacity")
-        borderLayer.removeAnimation(forKey: "borderPulseRadius")
-        let pulseActive = isEnabled && glow && pulse && !strokeRange.isEmpty && !reduceMotion
+        let pulseActive = pulseVisible && isEnabled && glow && pulse && !strokeRange.isEmpty && !reduceMotion
         diagnostics.updateContext(["pulse.animationActive": .bool(pulseActive)])
-        guard pulseActive else { return }
+        guard pulseActive else {
+            borderLayer.removeAnimation(forKey: "borderPulseOpacity")
+            borderLayer.removeAnimation(forKey: "borderPulseRadius")
+            return
+        }
+        // The two shadow curves are independent of stroke geometry and color.
+        if borderLayer.animation(forKey: "borderPulseOpacity") != nil,
+           borderLayer.animation(forKey: "borderPulseRadius") != nil { return }
 
         let duration = 1.8
         let now = CACurrentMediaTime()

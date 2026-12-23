@@ -36,6 +36,7 @@ public actor CodexActivityReader {
     private let desktopLaunchDateProvider: @Sendable () async -> Date?
     nonisolated let codexHome: URL
     private let sessionRoot: URL
+    private let eventDates = CodexActivityParser.EventDates()
     private var filesByPath: [String: ActivityFileState] = [:]
     private var rolloutPaths: Set<String> = []
     private var sessionDirectories: Set<String> = []
@@ -157,21 +158,27 @@ public actor CodexActivityReader {
                 outcome = result.snapshot.isAvailable ? .success : .unavailable
                 return result
             }
-            if let dbURL, let catalog = queryRolloutPaths(from: dbURL) {
+            if let dbURL, let allowed = queryRolloutPaths(from: dbURL) {
                 catalogStamp = stamp
-                let allowed = Set(catalog.map(\.path))
                 // Revisit new and previously unreadable entries. Absent files
                 // are discovered by session/directory events or the safety scan.
                 let newPaths = allowed.subtracting(rolloutPaths)
                 added = newPaths.count
                 removed = rolloutPaths.count + added - allowed.count
                 selected.formUnion(recoveringCatalog ? allowed : newPaths)
-                rolloutPaths = allowed
-                sessionDirectories = Set(catalog.map { $0.deletingLastPathComponent().path })
+                // A catalog write often changes only thread metadata or sort order.
+                if added > 0 || removed > 0 {
+                    rolloutPaths = allowed
+                    sessionDirectories = Set(allowed.map {
+                        URL(fileURLWithPath: $0, isDirectory: false).deletingLastPathComponent().path
+                    })
+                    if removed > 0 {
+                        filesByPath = filesByPath.filter { allowed.contains($0.key) }
+                        unreadablePaths.formIntersection(allowed)
+                    }
+                }
                 catalogWatchPaths = [dbURL.path, dbURL.path + "-wal"]
                 catalogAvailable = true
-                filesByPath = filesByPath.filter { allowed.contains($0.key) }
-                unreadablePaths.formIntersection(allowed)
                 selected.formUnion(unreadablePaths)
             } else {
                 catalogAvailable = false
@@ -225,11 +232,15 @@ public actor CodexActivityReader {
         let result = reclassify(now: now)
         unavailability = result.snapshot.unavailability
         outcome = result.snapshot.isAvailable ? .success : .unavailable
+        // Readable and unreadable files are disjoint subsets of the catalog.
+        // Share the existing set when there are no missing entries.
+        let sessions = filesByPath.count + unreadablePaths.count == rolloutPaths.count
+            ? rolloutPaths : Set(filesByPath.keys).union(unreadablePaths)
         return ActivityRefresh(snapshot: result.snapshot, nextExpiry: result.nextExpiry,
             catalogNeeded: unknownPath && !needsCatalog,
             catalogUnavailable: !catalogAvailable,
             usingCachedCatalog: !catalogAvailable && catalogWaitingForWAL,
-            watchTargets: ActivityWatchTargets(sessions: Set(filesByPath.keys).union(unreadablePaths),
+            watchTargets: ActivityWatchTargets(sessions: sessions,
                 sessionDirectories: sessionDirectories, catalogs: catalogWatchPaths))
     }
 
@@ -307,15 +318,17 @@ public actor CodexActivityReader {
 
     private func latestStateDatabase() -> URL? {
         let directories = [codexHome, codexHome.appendingPathComponent("sqlite", isDirectory: true)]
-        let entries = directories.flatMap { directory in
-            (try? FileManager.default.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
-            )) ?? []
+        let entries = directories.flatMap { directory -> [URL] in
+            // Avoid fetching file attributes for every unrelated entry in CODEX_HOME.
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+            return names.compactMap { name in
+                guard name.hasPrefix("state_"), name.hasSuffix(".sqlite") else { return nil }
+                let url = directory.appendingPathComponent(name, isDirectory: false)
+                guard (try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden) != true else { return nil }
+                return url
+            }
         }
         let unique = entries
-            .filter { $0.lastPathComponent.hasPrefix("state_") && $0.pathExtension == "sqlite" }
             .reduce(into: [String: URL]()) { $0[$1.standardizedFileURL.path] = $1 }
             .values
         return unique.sorted { lhs, rhs in
@@ -334,7 +347,7 @@ public actor CodexActivityReader {
         return Int(stem.dropFirst("state_".count)) ?? -1
     }
 
-    private func queryRolloutPaths(from url: URL) -> [URL]? {
+    private func queryRolloutPaths(from url: URL) -> Set<String>? {
         catalogWaitingForWAL = false
         let interval = diagnostics.beginInterval(.databaseQuery)
         var succeeded = false
@@ -378,20 +391,29 @@ public actor CodexActivityReader {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(statement) }
-        var result: [URL] = []
+        let root = sessionRoot.standardizedFileURL.path
+        let prefix = root + "/"
+        var result = Set<String>(minimumCapacity: rolloutPaths.count)
         while true {
             let step = sqlite3_step(statement)
             if step == SQLITE_ROW, let path = sqlite3_column_text(statement, 0) {
                 let value = String(cString: path)
+                // Previously validated absolute paths already belong to this reader's
+                // session root. Recheck relative paths and potential parent traversal.
+                if rolloutPaths.contains(value), value.hasPrefix(prefix), !value.contains("/..") {
+                    result.insert(value)
+                    continue
+                }
                 let resolved: URL
                 if value.hasPrefix("/") {
                     resolved = URL(fileURLWithPath: value, isDirectory: false)
                 } else if value == "sessions" || value.hasPrefix("sessions/") {
-                    resolved = codexHome.appendingPathComponent(value)
+                    resolved = codexHome.appendingPathComponent(value, isDirectory: false)
                 } else {
-                    resolved = sessionRoot.appendingPathComponent(value)
+                    resolved = sessionRoot.appendingPathComponent(value, isDirectory: false)
                 }
-                if isSessionPath(resolved) { result.append(resolved) }
+                let standardized = resolved.standardizedFileURL.path
+                if standardized == root || standardized.hasPrefix(prefix) { result.insert(resolved.path) }
             } else if step == SQLITE_DONE {
                 break
             } else {
@@ -412,12 +434,6 @@ public actor CodexActivityReader {
         return stat(url.path + "-wal", &info) != 0 && errno == ENOENT
     }
 
-    private func isSessionPath(_ url: URL) -> Bool {
-        let root = sessionRoot.standardizedFileURL.path
-        let path = url.standardizedFileURL.path
-        return path == root || path.hasPrefix(root + "/")
-    }
-
     private func update(metadata: ActivityFileMetadata, previous: ActivityFileState?, sampledAt: Date, launchDate: Date?) throws -> ActivityFileState {
         var state = previous ?? ActivityFileState(metadata: metadata)
         let reset = previous == nil || metadata.identity != previous?.metadata.identity
@@ -430,7 +446,7 @@ public actor CodexActivityReader {
             state.offset = metadata.size
             guard metadata.modifiedAt >= sampledAt.addingTimeInterval(-activeWindow) else { return state }
             let data = try readTail(url: URL(fileURLWithPath: metadata.path, isDirectory: false), size: metadata.size, state: &state)
-            let result = CodexActivityParser.consume(data: data, state: &state, launchDate: launchDate)
+            let result = CodexActivityParser.consume(data: data, state: &state, launchDate: launchDate, dates: eventDates)
             sampledParsedRecords += result.parsedRecords
             sampledParseFailures += result.parseFailures
         } else if metadata.size > state.offset {
@@ -442,12 +458,12 @@ public actor CodexActivityReader {
                 state.pending.removeAll()
                 state.discardingPartialLine = false
                 let data = try readTail(url: URL(fileURLWithPath: metadata.path, isDirectory: false), size: metadata.size, state: &state)
-                let result = CodexActivityParser.consume(data: data, state: &state, launchDate: launchDate)
+                let result = CodexActivityParser.consume(data: data, state: &state, launchDate: launchDate, dates: eventDates)
                 sampledParsedRecords += result.parsedRecords
                 sampledParseFailures += result.parseFailures
             } else {
                 let data = try readRange(url: URL(fileURLWithPath: metadata.path, isDirectory: false), offset: state.offset, length: growth)
-                let result = CodexActivityParser.consume(data: data, state: &state, launchDate: launchDate)
+                let result = CodexActivityParser.consume(data: data, state: &state, launchDate: launchDate, dates: eventDates)
                 sampledParsedRecords += result.parsedRecords
                 sampledParseFailures += result.parseFailures
             }
@@ -538,7 +554,8 @@ struct ActivityFileState: Sendable, Equatable {
 enum CodexActivityParser {
     struct ParseResult { let parsedRecords: Int; let parseFailures: Int }
 
-    static func consume(data: Data, state: inout ActivityFileState, launchDate: Date?) -> ParseResult {
+    static func consume(data: Data, state: inout ActivityFileState, launchDate: Date?,
+                        dates: EventDates = EventDates()) -> ParseResult {
         var parsedRecords = 0
         var parseFailures = 0
         var incoming = data
@@ -554,8 +571,6 @@ enum CodexActivityParser {
         // can repeatedly copy the remaining megabytes when Data shares storage.
         var cursor = state.pending.startIndex
         let decoder = JSONDecoder()
-        var fractionalFormatter: ISO8601DateFormatter?
-        var wholeSecondsFormatter: ISO8601DateFormatter?
         while let newline = state.pending[cursor...].firstIndex(of: 10) {
             if Task.isCancelled { break }
             let line = state.pending[cursor..<newline]
@@ -566,11 +581,7 @@ enum CodexActivityParser {
             }
             parsedRecords += 1
             guard record.type == "event_msg" else { continue }
-            // Formatters are local to this consume call: no shared mutable
-            // formatter crosses reader actors, and setup is amortized per batch.
-            guard let timestamp = record.timestamp,
-                  let eventDate = eventDate(from: timestamp, fractional: &fractionalFormatter,
-                                            wholeSeconds: &wholeSecondsFormatter) else {
+            guard let timestamp = record.timestamp, let eventDate = dates.parse(timestamp) else {
                 parseFailures += 1
                 continue
             }
@@ -627,20 +638,18 @@ enum CodexActivityParser {
         }
     }
 
-    private static func eventDate(from value: String, fractional: inout ISO8601DateFormatter?,
-                                  wholeSeconds: inout ISO8601DateFormatter?) -> Date? {
-        if fractional == nil {
+    /// Each reader actor reuses its own formatters across file notifications.
+    final class EventDates {
+        private lazy var fractional: ISO8601DateFormatter = {
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            fractional = formatter
+            return formatter
+        }()
+        private lazy var wholeSeconds = ISO8601DateFormatter()
+
+        func parse(_ value: String) -> Date? {
+            fractional.date(from: value) ?? wholeSeconds.date(from: value)
         }
-        if let date = fractional?.date(from: value) { return date }
-        if wholeSeconds == nil {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime]
-            wholeSeconds = formatter
-        }
-        return wholeSeconds?.date(from: value)
     }
 }
 
